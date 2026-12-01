@@ -1,0 +1,390 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Reads the LedgerDirect decision register for this repository.
+ *
+ * Copied from templates/bin-decisions of the register; change it there, not here. It needs
+ * PHP 8.2+ and git, nothing else.
+ *
+ * The register is private, and this repository knows neither its content nor where it lies. The
+ * user names the folder of their own clone, outside of every repository, in LD_DECISIONS_DIR or
+ * in ~/.config/ledger-direct/decisions.env. The script reads what that clone's remote publishes
+ * on main, whatever branch the folder stands on and whatever is changed in it, and it changes
+ * nothing in the folder and writes nothing here. Where no folder is named or the remote cannot
+ * be reached it says so and exits with code 3: then the decisions are unknown in this session.
+ */
+
+const SETTING = 'LD_DECISIONS_DIR';
+const SETTINGS_FILE = 'ledger-direct/decisions.env';
+const PUBLISHED = 'refs/remotes/origin/main';
+
+const HELP = <<<'TXT'
+Usage: bin/decisions [--rules] [--all] [--path <path>]...
+
+Prints the binding decisions for this repository: the accepted ADRs of the decision register
+that apply to it.
+
+  --rules          also print the MUST / MUST NOT / SHOULD lines of each ADR
+  --all            also list the proposed ADRs and the open questions, apart and marked as not
+                   binding
+  --path <path>    only ADRs that apply to this path (repeatable)
+
+  --offline        do not ask the remote, read main as it was fetched last
+  --repo <name>    repository name, if it is not the name in the origin URL
+
+The register is read from your own clone of it, which lies outside of this repository. Name its
+folder in the environment variable LD_DECISIONS_DIR, or in the file
+$XDG_CONFIG_HOME/ledger-direct/decisions.env (~/.config/ledger-direct/decisions.env) as a line
+
+  LD_DECISIONS_DIR=/path/to/your/clone
+
+What is read is origin/main of that clone, fetched anew on every run. The folder itself is not
+changed: not its branch, not its files. Nothing is written into this repository.
+
+Exit codes: 0 fine, 2 wrong use or wrong setup, 3 no register is named or it cannot be reached.
+
+TXT;
+
+/**
+ * The ssh command for git: the one that is configured (GIT_SSH_COMMAND, else core.sshCommand,
+ * else plain ssh), so that its key and proxy options keep working, and told not to ask when it
+ * is OpenSSH. A command of another kind is passed on as it is. When only GIT_SSH names a
+ * program, that program stays the one git runs: OpenSSH gets the option, anything else is left
+ * to git (null), because GIT_SSH_COMMAND would push it aside.
+ */
+function ssh_command(string $folder): ?string
+{
+    static $command = false;
+    if ($command === false) {
+        $command = getenv('GIT_SSH_COMMAND') ?: '';
+        if ($command === '') {
+            // As git would read it in the clone: its own, the user's and the system's configuration.
+            $process = proc_open(
+                ['git', '-C', $folder, 'config', '--get', 'core.sshCommand'],
+                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']],
+                $pipes
+            );
+            if (is_resource($process)) {
+                $command = trim((string) stream_get_contents($pipes[1]));
+                fclose($pipes[1]);
+                proc_close($process);
+            }
+        }
+        $program = getenv('GIT_SSH') ?: '';
+        if ($command === '' && $program !== '') {
+            return $command = preg_match('~(^|/)ssh$~', $program) === 1
+                ? escapeshellarg($program) . ' -o BatchMode=yes'
+                : null;
+        }
+        // Right after the program: OpenSSH takes the first value it is given for an option, so a
+        // BatchMode=no further on does not undo this one.
+        $command = (string) preg_replace('~^((?:\S*/)?ssh)(?=\s|$)~', '$1 -o BatchMode=yes', $command !== '' ? $command : 'ssh');
+    }
+
+    return $command;
+}
+
+/**
+ * @param list<string> $command
+ * @param array<string, string> $environment added to the environment of this process
+ * @return array{0: int, 1: string, 2: string} exit code, stdout, stderr
+ */
+function run(array $command, array $environment = []): array
+{
+    // An argument list, no shell. Errors go to a file, so that a child that writes much to one
+    // stream cannot block while the other one is being read.
+    $errors = tempnam(sys_get_temp_dir(), 'decisions');
+    if ($errors === false) {
+        return [127, '', 'cannot create a temporary file'];
+    }
+    $process = proc_open(
+        $command,
+        [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $errors, 'w']],
+        $pipes,
+        null,
+        $environment + getenv()
+    );
+    if (!is_resource($process)) {
+        @unlink($errors);
+
+        return [127, '', 'cannot start ' . $command[0]];
+    }
+    $out = (string) stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    $code = proc_close($process);
+    $err = (string) file_get_contents($errors);
+    @unlink($errors);
+
+    return [$code, $out, $err];
+}
+
+function fail(int $code, string $message): never
+{
+    fwrite(STDERR, $message . "\n");
+    exit($code);
+}
+
+/** A text with URLs in it, without what can carry credentials: user info, query, fragment. */
+function shown(string $text): string
+{
+    return (string) preg_replace(['~(\b[a-z][a-z0-9+.-]*://)[^/@\s]+@~i', '~(\b[a-z][a-z0-9+.-]*://[^\s?#]+)[?#]\S*~i'], '$1', $text);
+}
+
+/** The last line git said, without anything that looks like credentials in a URL. */
+function reason(string $stderr): string
+{
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $stderr))));
+
+    return shown($lines === [] ? 'git gave no reason' : $lines[count($lines) - 1]);
+}
+
+/** A path made absolute, with "." and ".." taken out; links are left as they are. */
+function absolute(string $path): string
+{
+    if (!str_starts_with($path, '/') && preg_match('~^[A-Za-z]:[\\\\/]~', $path) !== 1) {
+        $path = getcwd() . '/' . $path;
+    }
+    $parts = [];
+    foreach (explode('/', str_replace('\\', '/', $path)) as $part) {
+        if ($part === '..') {
+            array_pop($parts);
+        } elseif ($part !== '.' && $part !== '') {
+            $parts[] = $part;
+        }
+    }
+
+    return (str_starts_with($path, '/') ? '/' : '') . implode('/', $parts);
+}
+
+/** The user's home directory, or '' when the environment does not name one. */
+function home(): string
+{
+    return getenv('HOME') ?: (getenv('USERPROFILE') ?: '');
+}
+
+/** The file in which the user names the folder, or '' when there is no place for it. */
+function settings_file(): string
+{
+    $config = getenv('XDG_CONFIG_HOME') ?: (home() !== '' ? home() . '/.config' : '');
+
+    return $config !== '' ? $config . '/' . SETTINGS_FILE : '';
+}
+
+/**
+ * The folder of the user's clone: from the environment, else from the settings file, else ''.
+ * The file is read as lines "NAME=value"; quotes around the value and a leading "export" are
+ * taken off, nothing in it is run.
+ */
+function register_folder(): string
+{
+    $folder = getenv(SETTING) ?: '';
+    if ($folder === '' && is_file(settings_file())) {
+        foreach (file(settings_file(), FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+            if (preg_match('~^\s*(?:export\s+)?' . SETTING . '\s*=\s*(.*?)\s*$~', $line, $m) === 1) {
+                $folder = preg_match('~^(["\'])(.*)\1$~', $m[1], $quoted) === 1 ? $quoted[2] : $m[1];
+            }
+        }
+    }
+    if ($folder === '~' || str_starts_with($folder, '~/')) {
+        $folder = home() . substr($folder, 1);
+    }
+
+    return $folder;
+}
+
+/** Removes a directory this script made below the system's temporary directory, and only that. */
+function remove(string $directory): void
+{
+    $temporary = realpath(sys_get_temp_dir());
+    $directory = realpath($directory);
+    if ($temporary === false || $directory === false || !str_starts_with($directory, $temporary . '/')) {
+        return;
+    }
+    $entries = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($entries as $entry) {
+        $entry->isDir() && !$entry->isLink() ? @rmdir($entry->getPathname()) : @unlink($entry->getPathname());
+    }
+    @rmdir($directory);
+}
+
+$options = ['rules' => false, 'all' => false, 'offline' => false, 'help' => false];
+$values = ['repo' => null];
+$paths = [];
+for ($i = 1, $n = count($argv); $i < $n; $i++) {
+    $name = str_starts_with($argv[$i], '--') ? substr($argv[$i], 2) : null;
+    if ($name !== null && array_key_exists($name, $options)) {
+        $options[$name] = true;
+    } elseif ($name !== null && ($name === 'path' || array_key_exists($name, $values))
+        && isset($argv[$i + 1]) && !str_starts_with($argv[$i + 1], '--')
+    ) {
+        $name === 'path' ? $paths[] = $argv[++$i] : $values[$name] = $argv[++$i];
+    } else {
+        fail(2, "unknown or incomplete option: {$argv[$i]}\n\n" . HELP);
+    }
+}
+if ($options['help']) {
+    echo HELP;
+    exit(0);
+}
+
+[$code, $top] = run(['git', '-C', __DIR__, 'rev-parse', '--show-toplevel']);
+if ($code !== 0) {
+    fail(2, 'bin/decisions has to live in a git repository');
+}
+$root = trim($top);
+
+$repo = $values['repo'];
+if ($repo === null) {
+    [, $url] = run(['git', '-C', $root, 'remote', 'get-url', 'origin']);
+    $repo = preg_replace('~\.git$~', '', basename(trim($url)));
+}
+if (!is_string($repo) || !preg_match('~^[A-Za-z0-9._-]+$~', $repo)) {
+    fail(2, 'cannot tell the repository name from the origin URL; pass --repo <name>');
+}
+
+$folder = register_folder();
+if ($folder === '') {
+    fail(3, "No decision register is named on this machine.\n"
+        . "The decisions cannot be read in this session. Say so, and do not guess what the\n"
+        . "register decides.\n"
+        . 'To set it up: clone the register outside of this repository and name the folder in '
+        . (settings_file() !== '' ? settings_file() : 'the environment variable ' . SETTING)
+        . (settings_file() !== '' ? ', as a line ' . SETTING . '=/path/to/the/clone.' : '.'));
+}
+
+// The folder lies outside of this repository, always: a checkout often lies inside a running
+// shop whose web server serves every file in it, and a public repository must never come to
+// hold the private one. Neither the name nor the place it leads to may be inside: a link in
+// the checkout that points outside would still be a path a web server can follow.
+$places = [absolute($folder)];
+if (realpath($folder) !== false) {
+    $places[] = realpath($folder);
+}
+foreach ($places as $place) {
+    foreach ([absolute($root), (string) realpath($root)] as $inside) {
+        if ($inside !== '' && str_starts_with($place . '/', rtrim($inside, '/') . '/')) {
+            fail(2, "The clone of the register must lie outside of this repository, and $place lies inside it.\n"
+                . 'Name a folder outside in ' . SETTING . '.');
+        }
+    }
+}
+$folder = realpath($folder);
+if ($folder === false || run(['git', '-C', $folder, 'rev-parse', '--git-dir'])[0] !== 0) {
+    fail(2, $places[0] . ' is named as the clone of the register and is not a git repository. Correct ' . SETTING . '.');
+}
+if (run(['git', '-C', $folder, 'remote', 'get-url', 'origin'])[0] !== 0) {
+    fail(2, "$folder has no remote named origin, so it is not a clone of the register. Correct " . SETTING . '.');
+}
+
+// Git must fail instead of asking: this runs where nobody can answer. Stored credentials
+// (credential helpers, an ssh agent) keep working; prompts on the terminal, through an askpass
+// program or by ssh do not.
+$quiet = ['GIT_TERMINAL_PROMPT' => '0', 'GIT_ASKPASS' => 'false', 'SSH_ASKPASS' => 'false'];
+if (ssh_command($folder) !== null) {
+    $quiet['GIT_SSH_COMMAND'] = ssh_command($folder);
+}
+
+// What main publishes is laid out below the system's temporary directory. That must not be a
+// place inside this repository either, for the same reason as the folder.
+$temporary = (string) realpath(sys_get_temp_dir());
+foreach ([absolute(sys_get_temp_dir()), $temporary] as $place) {
+    foreach ([absolute($root), (string) realpath($root)] as $inside) {
+        if ($inside !== '' && str_starts_with($place . '/', rtrim($inside, '/') . '/')) {
+            fail(2, "The temporary directory $place lies inside this repository, and the register would be laid out there.\n"
+                . 'Point TMPDIR to a place outside.');
+        }
+    }
+}
+
+// Only the remote-tracking ref moves; the folder's branch, index and files stay as they are.
+// Fetching writes into the clone's git directory. Where that is not allowed it is a wrong setup,
+// not a register that cannot be reached: the difference decides whether a session may go on
+// without the decisions.
+$gitDir = trim(run(['git', '-C', $folder, 'rev-parse', '--absolute-git-dir'])[1]);
+$common = trim(run(['git', '-C', $folder, 'rev-parse', '--git-common-dir'])[1]);
+$common = (string) realpath(str_starts_with($common, '/') ? $common : $folder . '/' . $common);
+// A clone can keep its git directory apart from its folder (--separate-git-dir, a linked
+// worktree). That is where the register's objects are, so it may not lie in here either.
+foreach ([$gitDir, $common] as $place) {
+    foreach ([absolute($root), (string) realpath($root)] as $inside) {
+        if ($inside !== '' && str_starts_with($place . '/', rtrim($inside, '/') . '/')) {
+            fail(2, "The clone of the register keeps its git directory in $place, which lies inside this repository.\n"
+                . 'Name a clone in ' . SETTING . ' that lies outside with all of it.');
+        }
+    }
+}
+if (!$options['offline']) {
+    foreach ([$gitDir, $gitDir . '/FETCH_HEAD', $common . '/objects', $common . '/refs'] as $written) {
+        if (file_exists($written) && !is_writable($written)) {
+            fail(2, "Cannot write to $written, which fetching main of the register needs.\n"
+                . 'Make it writable for this session, or pass --offline to read main as it was fetched last.');
+        }
+    }
+}
+if (!$options['offline']) {
+    [$code, , $err] = run(['git', '-C', $folder, 'fetch', '--quiet', 'origin', '+refs/heads/main:' . PUBLISHED], $quiet);
+    if ($code !== 0) {
+        fail(3, "The decision register is not reachable from here.\n"
+            . '  ' . reason($err) . "\n"
+            . "The decisions cannot be read in this session. Say so, and do not guess what the\n"
+            . "register decides.\n"
+            . '(--offline reads main as it was fetched last, and that may be out of date.)');
+    }
+}
+[$code, $commit] = run(['git', '-C', $folder, 'rev-parse', '--verify', '--quiet', PUBLISHED . '^{commit}']);
+if ($code !== 0) {
+    fail(3, "$folder has no origin/main fetched yet, so there is nothing to read offline.");
+}
+$commit = trim($commit);
+
+// What main publishes is laid out in a directory of its own and read there, through an index
+// of its own. The folder's working tree may stand on a proposal branch or hold an acceptance
+// that is not pushed; neither is what binds.
+$export = $temporary . '/ld-decisions-' . bin2hex(random_bytes(8));
+if (!@mkdir($export, 0700)) {
+    fail(2, "Cannot create a temporary directory below $temporary.");
+}
+register_shutdown_function(static fn () => remove($export));
+// Offline means offline: a clone that left objects out (a partial clone) must not fetch them now.
+// GIT_NO_LAZY_FETCH says so to git; forbidding every transport holds for a git that does not know it.
+$index = ['GIT_INDEX_FILE' => $export . '/.index'] + $quiet
+    + ($options['offline'] ? ['GIT_NO_LAZY_FETCH' => '1', 'GIT_ALLOW_PROTOCOL' => 'none'] : []);
+[$code, , $err] = run(['git', '--git-dir', $gitDir, 'read-tree', $commit], $index);
+if ($code === 0) {
+    [$code, , $err] = run(['git', '--git-dir', $gitDir, '--work-tree', $export, 'checkout-index', '--all', '--force'], $index);
+}
+if ($code !== 0 || !is_file($export . '/bin/relevant')) {
+    fail(2, "Cannot read main of the register in $folder"
+        . ($code !== 0 ? ":\n  " . reason($err) : ': it holds no bin/relevant. Correct ' . SETTING . '.'));
+}
+
+$arguments = $options['all'] ? [] : ['--binding'];
+if ($options['rules']) {
+    $arguments[] = '--rules';
+}
+foreach ($paths as $path) {
+    array_push($arguments, '--path', $path);
+}
+
+// A warning from bin/relevant means that it skipped an ADR it could not read: the answer is
+// then incomplete, and the warning is passed on.
+[$code, $out, $err] = run([PHP_BINARY, $export . '/bin/relevant', $repo, '--root', $export, ...$arguments]);
+if ($code !== 0) {
+    fail(2, "bin/relevant of the register failed:\n" . trim($err . $out));
+}
+if (trim($err) !== '') {
+    fwrite(STDERR, 'The register says: ' . trim($err) . "\n");
+}
+echo $out;
+
+[, $state] = run(['git', '-C', $folder, 'log', '-1', '--format=%h of %cs', $commit]);
+echo "\nRegister: origin/main at " . (trim($state) ?: 'an unknown state')
+    . ($options['offline'] ? ' (offline, not fetched anew)' : '') . ", read from $folder.\n"
+    . "Read an ADR in full before you rely on its line here:\n"
+    . '  git -C ' . escapeshellarg($folder) . " show $commit:adr/<file>\n";
