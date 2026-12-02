@@ -125,7 +125,7 @@ class OrderPaymentServiceTest extends TestCase
         $this->assertSame([
             'currency' => '524C555344000000000000000000000000000000',
             'value' => '40.00',
-            'issuer' => 'rQhWct2fv4Vc4KRjRgMrxa8xPN9Zx9iLKV', // testnet RLUSD issuer, from the core's registry
+            'issuer' => 'rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG', // testnet RLUSD issuer, from the core's registry
         ], $intent['amount_requested']);
     }
 

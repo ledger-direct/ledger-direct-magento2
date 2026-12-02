@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Needs `hardcastle/ledger-direct-core` 0.13.1. On the XRP Ledger testnet, RLUSD is the token of the issuer Ripple
+  uses since the testnet reset of 2026-11-25, `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG`. A receiving account on the
+  testnet needs a trust line to that issuer; the configuration names the line when it is missing. Nothing changes
+  on mainnet. With the module under `app/code`, require the core at project level again
+  (`composer require hardcastle/ledger-direct-core:^0.13.1`); the README named `^0.11.2` there and names the
+  current constraint now
+- With the core's 0.13.0 comes one change in the payment sync: an answer of the ledger node that reports success
+  without a list of transactions counts as a failed sync, which is logged, and no longer as "nothing arrived". The
+  core's refunds are not used by the module
+
 ## 1.4.0
 
 - The setting "Payment page: WalletConnect project id" explains where the ID comes from (dashboard.reown.com, no longer
