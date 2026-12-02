@@ -7,7 +7,8 @@
  *
  *   wallet.php create <file>           a fresh, funded account from the testnet faucet
  *   wallet.php exists <file>           exit 3 if the account is gone (the testnet was reset)
- *   wallet.php trust  <file> <json>    TrustSet for each LimitAmount in the JSON array, once each
+ *   wallet.php trust  <file> <json>    TrustSet for each LimitAmount in the JSON array, once each;
+ *                                      exit 5 if an issuer is not on the testnet (after a reset)
  *   wallet.php xahau  <file>           the shop's own Xahau testnet account: made here, funded by the Xahau
  *                                      faucet; exit 4 while it is not on the Xahau testnet (yet)
  */
@@ -104,7 +105,7 @@ switch ($command) {
         ));
 
         // Recorded once, set for good: a restart needs no node at all, so a node that is down or slow
-        // cannot switch RLUSD and USDC off.
+        // cannot switch a stablecoin off.
         if ($pending === []) {
             exit(0);
         }
@@ -125,6 +126,11 @@ switch ($command) {
                 'LimitAmount' => $limit,
             ], autofill: true, wallet: $wallet);
             $result = $response->getResult()['meta']['TransactionResult'] ?? 'unknown';
+            // The issuer has no account: after a testnet reset that lasts until the issuer creates it
+            // again. The caller leaves that asset off, says so, and the next start tries again.
+            if ($result === 'tecNO_DST') {
+                exit(5);
+            }
             if ($result !== 'tesSUCCESS') {
                 throw new RuntimeException("TrustSet to {$limit['issuer']} failed: {$result}");
             }

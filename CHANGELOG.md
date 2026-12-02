@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Try shop (`dev/try`): RLUSD and USDC are switched on each by itself. While one issuer is not on the
+  testnet, as for a while after a testnet reset, the shop offers the other stablecoin; before, one
+  missing issuer switched both off. The shop's log names the asset that is off, and the next start
+  tries again
 - Needs `hardcastle/ledger-direct-core` 0.13.2. On the XRP Ledger testnet, RLUSD is the token of the issuer Ripple
   uses since the testnet reset of 2026-11-25, `rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG`. A receiving account on the
   testnet needs a trust line to that issuer; the configuration names the line when it is missing. Nothing changes
