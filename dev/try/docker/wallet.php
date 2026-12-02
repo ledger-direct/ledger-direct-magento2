@@ -7,8 +7,9 @@
  *
  *   wallet.php create <file>           a fresh, funded account from the testnet faucet
  *   wallet.php exists <file>           exit 3 if the account is gone (the testnet was reset)
- *   wallet.php trust  <file> <json>    TrustSet for each LimitAmount in the JSON array, once each;
- *                                      exit 5 if an issuer is not on the testnet (after a reset)
+ *   wallet.php trust  <file> <json>    TrustSet for each LimitAmount in the JSON array, once each; after a
+ *                                      testnet reset exit 5 while an issuer has no account, exit 6 while
+ *                                      its account does not issue
  *   wallet.php xahau  <file>           the shop's own Xahau testnet account: made here, funded by the Xahau
  *                                      faucet; exit 4 while it is not on the Xahau testnet (yet)
  */
@@ -33,6 +34,8 @@ const XAHAU_FAUCET = 'https://xahau-test.net/accounts';
 const XAHAU_RPC_TIMEOUT = 10.0;
 const XAHAU_FAUCET_TIMEOUT = 30;
 const XAHAU_APPEAR_SECONDS = 60;
+/** lsfDefaultRipple of an AccountRoot: every issuer of a registry stablecoin sets it. */
+const LSF_DEFAULT_RIPPLE = 0x00800000;
 
 function out(string $message): void
 {
@@ -73,6 +76,30 @@ function accountExists(JsonRpcClient $client, string $address): ?bool
     return true;
 }
 
+/**
+ * Whether an issuer is back: 'issuing', 'absent' (no account) or 'not-issuing' (an account without
+ * DefaultRipple); null when the node cannot say. After a testnet reset a deleted address is an account
+ * again as soon as anybody sends it the reserve, but only the holder of its key can switch on
+ * DefaultRipple. The same rule as the end-to-end harness (src/chains/xrpl/reset.ts).
+ */
+function issuerState(JsonRpcClient $client, string $issuer): ?string
+{
+    try {
+        $response = $client->syncRequest(new AccountInfoRequest(account: $issuer, ledgerIndex: 'validated'));
+    } catch (Throwable $unreachable) {
+        return null;
+    }
+    if ($response instanceof ErrorResponse) {
+        return $response->getError() === 'actNotFound' ? 'absent' : null;
+    }
+    $flags = $response->getResult()['account_data']['Flags'] ?? null;
+    if (!is_int($flags)) {
+        return null;
+    }
+
+    return ($flags & LSF_DEFAULT_RIPPLE) === 0 ? 'not-issuing' : 'issuing';
+}
+
 switch ($command) {
     case 'create':
         for ($attempt = 1; ; $attempt++) {
@@ -110,15 +137,29 @@ switch ($command) {
             exit(0);
         }
 
-        // A faucet account takes a ledger or two to show up as validated; autofill needs it.
-        for ($wait = 0; accountExists($client, $data['address']) !== true; $wait++) {
-            if ($wait === 15) {
-                throw new RuntimeException('the new testnet account did not appear on the ledger');
+        // A faucet account takes a ledger or two to show up as validated; autofill needs it. A node
+        // that does not answer gets three tries only: each asset has a call of its own, and each would
+        // wait as long again.
+        $waited = 0;
+        $silent = 0;
+        while (($exists = accountExists($client, $data['address'])) !== true) {
+            $silent = $exists === null ? $silent + 1 : 0;
+            if (++$waited > 15 || $silent === 3) {
+                throw new RuntimeException($exists === null ? 'the testnet does not answer' : 'the new testnet account did not appear on the ledger');
             }
             sleep(2);
         }
 
         foreach ($pending as $limit) {
+            // A trust line only to an issuer that is back. Otherwise the caller leaves that asset off,
+            // says why, and the next start tries again.
+            $state = issuerState($client, $limit['issuer']);
+            if ($state === null) {
+                throw new RuntimeException("the testnet could not be asked about the issuer {$limit['issuer']}");
+            }
+            if ($state !== 'issuing') {
+                exit($state === 'absent' ? 5 : 6);
+            }
             $key = $limit['currency'] . '.' . $limit['issuer'];
             $response = $client->submitAndWait([
                 'TransactionType' => 'TrustSet',
@@ -126,8 +167,7 @@ switch ($command) {
                 'LimitAmount' => $limit,
             ], autofill: true, wallet: $wallet);
             $result = $response->getResult()['meta']['TransactionResult'] ?? 'unknown';
-            // The issuer has no account: after a testnet reset that lasts until the issuer creates it
-            // again. The caller leaves that asset off, says so, and the next start tries again.
+            // The issuer's account went away between the question and the transaction.
             if ($result === 'tecNO_DST') {
                 exit(5);
             }

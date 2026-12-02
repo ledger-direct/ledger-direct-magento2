@@ -63,10 +63,10 @@ function wallet(string ...$args): int
 
 /**
  * The shop's own testnet account with its trust lines; [address, [asset => whether it can be paid]].
- * Each trust line is set by itself, so an issuer that is not on the testnet (after a testnet reset)
- * leaves its own asset off and not the other one. The line "<asset> is off: its issuer r… is not on
- * the testnet" is what dev/try/browser/reset.mjs reads. The trust-line limits come from the core's
- * StablecoinRegistry, the one source of issuer addresses.
+ * Each trust line is set by itself, so an issuer that is not back on the testnet (after a testnet
+ * reset: no account, or an account that does not issue) leaves its own asset off and not the other
+ * one. The two lines "<asset> is off: its issuer r… …" are what dev/try/browser/reset.mjs reads. The
+ * trust-line limits come from the core's StablecoinRegistry, the one source of issuer addresses.
  */
 function ownWallet(): array
 {
@@ -95,6 +95,8 @@ function ownWallet(): array
         $stablecoins[$asset] = $code === 0;
         if ($code === 5) {
             out("{$asset} is off: its issuer {$limit['issuer']} is not on the testnet; the next start tries again");
+        } elseif ($code === 6) {
+            out("{$asset} is off: its issuer {$limit['issuer']} has an account on the testnet that does not issue (no DefaultRipple); the next start tries again");
         } elseif ($code !== 0) {
             out("{$asset} is off: its trust line could not be set; the next start tries again");
         }
