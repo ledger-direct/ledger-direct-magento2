@@ -3,7 +3,7 @@
 //   - the shop's setup could not set a trust line because the issuer does not exist
 //     ("TrustSet to r… failed: tecNO_DST"), so it left RLUSD and USDC off;
 //   - that issuer still does not exist on the testnet;
-//   - the testnet is younger than seven days of ledgers (validated ledger index below 186 000,
+//   - the testnet is younger than sixty days of ledgers (validated ledger index below 1 600 000,
 //     about 3.24 s per ledger): a reset starts the index at 1, and the issuers of RLUSD and USDC
 //     come back only when Ripple and Circle create them again.
 // Anything else exits 1 and the walk runs, so it fails where it should: an issuer missing longer
@@ -12,7 +12,7 @@
 //
 //   docker compose logs --no-color <service> | node reset.mjs
 const RPC = 'https://s.altnet.rippletest.net:51234';
-const RESET_WINDOW_LEDGERS = 186_000;
+const RESET_WINDOW_LEDGERS = 1_600_000;
 const SECONDS_PER_LEDGER = 3.24;
 
 const rpc = async (method, params) => {
