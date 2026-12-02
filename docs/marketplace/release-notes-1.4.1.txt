@@ -1,0 +1,17 @@
+LedgerDirect for Magento 2 — release notes 1.4.1
+
+Changes since 1.4.0:
+
+- On the XRP Ledger testnet, RLUSD is the token of the issuer Ripple uses since the testnet reset of
+  2026-11-25, rpcFL7MzZvGYFCihoUx9nrhhgAp4nSDdvG. A receiving account on the testnet needs a trust
+  line to that issuer; the configuration names the line when it is missing. Nothing changes on
+  mainnet
+- The payment sync reads the last stored ledger again on every pass. A sync that failed between two
+  pages of the node's answer could otherwise skip the rest of a ledger, and a payment in it stayed
+  unseen
+- An answer of the ledger node that reports success without a list of transactions counts as a
+  failed sync, which is logged, and no longer as "nothing arrived"
+
+Requires hardcastle/ledger-direct-core 0.13.2. Run bin/magento setup:upgrade after the update. With
+the module under app/code, require the core at project level again:
+composer require hardcastle/ledger-direct-core:^0.13.2
