@@ -7,7 +7,7 @@
  *     - otherwise the shop's own testnet wallet: created from the faucet on the first start, with
  *       trust lines to the RLUSD and USDC issuers of the core's StablecoinRegistry, and created anew
  *       when the testnet was reset (see wallet.php)
- *     - XRP always; RLUSD and USDC when the account has the trust lines
+ *     - XRP always; RLUSD and USDC each when the account has its trust line
  *     - XAH on the Xahau testnet, to the shop's own Xahau account (one account per chain), made on the
  *       first start and funded from the Xahau faucet; when the Xahau testnet does not answer, XAH stays
  *       as it was and the next start tries again
@@ -62,8 +62,11 @@ function wallet(string ...$args): int
 }
 
 /**
- * The shop's own testnet account with its trust lines; [address, whether RLUSD and USDC can be paid].
- * The trust-line limits come from the core's StablecoinRegistry, the one source of issuer addresses.
+ * The shop's own testnet account with its trust lines; [address, [asset => whether it can be paid]].
+ * Each trust line is set by itself, so an issuer that is not back on the testnet (after a testnet
+ * reset: no account, or an account that does not issue) leaves its own asset off and not the other
+ * one. The two lines "<asset> is off: its issuer r… …" are what dev/try/browser/reset.mjs reads. The
+ * trust-line limits come from the core's StablecoinRegistry, the one source of issuer addresses.
  */
 function ownWallet(): array
 {
@@ -82,13 +85,33 @@ function ownWallet(): array
     $address = json_decode((string) file_get_contents(WALLET_FILE), true)['address'];
 
     $registry = new StablecoinRegistry();
-    $lines = [$registry->getRLUSDAmount('testnet', '1000000'), $registry->getUSDCAmount('testnet', '1000000')];
-    $trusted = wallet('trust', WALLET_FILE, json_encode($lines)) === 0;
-    if (!$trusted) {
-        out('the trust lines could not be set; RLUSD and USDC stay off for now, the next start tries again');
+    $limits = [
+        'RLUSD' => $registry->getRLUSDAmount('testnet', '1000000'),
+        'USDC' => $registry->getUSDCAmount('testnet', '1000000'),
+    ];
+    $stablecoins = [];
+    foreach ($limits as $asset => $limit) {
+        $code = wallet('trust', WALLET_FILE, json_encode([$limit]));
+        $stablecoins[$asset] = $code === 0;
+        if ($code === 5) {
+            out("{$asset} is off: its issuer {$limit['issuer']} is not on the testnet; the next start tries again");
+        } elseif ($code === 6) {
+            out("{$asset} is off: its issuer {$limit['issuer']} has an account on the testnet that does not issue (no DefaultRipple); the next start tries again");
+        } elseif ($code !== 0) {
+            out("{$asset} is off: its trust line could not be set; the next start tries again");
+        }
     }
 
-    return [$address, $trusted];
+    return [$address, $stablecoins];
+}
+
+/** "XRP only", "XRP and RLUSD", "XRP, RLUSD and USDC": XRP and the stablecoins that are on. */
+function assetList(array $stablecoins): string
+{
+    $assets = array_merge(['XRP'], array_keys(array_filter($stablecoins)));
+    $last = array_pop($assets);
+
+    return $assets === [] ? $last . ' only' : implode(', ', $assets) . ' and ' . $last;
 }
 
 /**
@@ -112,7 +135,9 @@ function configure($om): void
         throw new RuntimeException("LD_TESTNET_ACCOUNT is not an XRPL address: {$own}");
     }
     if ($own !== '') {
-        [$account, $stablecoins] = [$own, getenv('LD_STABLECOINS') !== '0'];
+        // Your own account: both on unless LD_STABLECOINS=0, unchecked; the trust lines are yours to set.
+        $both = getenv('LD_STABLECOINS') !== '0';
+        [$account, $stablecoins] = [$own, ['RLUSD' => $both, 'USDC' => $both]];
     } else {
         [$account, $stablecoins] = ownWallet();
     }
@@ -135,8 +160,8 @@ function configure($om): void
         'payment/ledger_direct/xrpl_testnet_account' => $account,
         'payment/ledger_direct/quote_expiry' => 300,
         'payment/xrp_payment/active' => 1,
-        'payment/xrpl_rlusd_payment/active' => $stablecoins ? 1 : 0,
-        'payment/xrpl_usdc_payment/active' => $stablecoins ? 1 : 0,
+        'payment/xrpl_rlusd_payment/active' => $stablecoins['RLUSD'] ? 1 : 0,
+        'payment/xrpl_usdc_payment/active' => $stablecoins['USDC'] ? 1 : 0,
         'payment/ledger_direct_xahau/use_testnet' => 1,
         'carriers/flatrate/active' => 0,
         'carriers/freeshipping/active' => 1,
@@ -154,8 +179,8 @@ function configure($om): void
     }
     $om->get(TypeListInterface::class)->cleanType('config');
 
-    out("receiving account {$account} (" . ($own !== '' ? 'yours' : "the shop's own testnet wallet") . '); XRP'
-        . ($stablecoins ? ', RLUSD and USDC' : ' only')
+    out("receiving account {$account} (" . ($own !== '' ? 'yours' : "the shop's own testnet wallet") . '); '
+        . assetList($stablecoins)
         . ($xahau !== null ? "; XAH to the shop's Xahau testnet account {$xahau}" : ''));
 }
 

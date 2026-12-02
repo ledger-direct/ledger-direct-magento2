@@ -47,7 +47,9 @@ docker compose up -d --wait        # first start installs the shop: about a minu
 
 On its first start the shop creates its own testnet wallet from the faucet and sets the trust lines
 to the RLUSD and USDC issuers on it, so all three assets can be paid right away (`docker compose logs
-phpfpm` names the address). For XAH it creates a Xahau testnet account of its own and has the Xahau
+phpfpm` names the address). A stablecoin whose issuer is not on the testnet, as
+happens for a while after a testnet reset, stays off by itself: the log names it, the other one is
+offered, and the next start tries again. For XAH it creates a Xahau testnet account of its own and has the Xahau
 faucet fund it: one account per chain, since the same address is a different account on each. The
 wallets' seeds stay in the stack's volume, testnet only. When the
 testnet has been reset, the next start notices and creates a new wallet. To receive into an address
