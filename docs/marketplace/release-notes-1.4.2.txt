@@ -1,0 +1,11 @@
+LedgerDirect for Magento 2 — release notes 1.4.2
+
+Changes since 1.4.1:
+
+- Payment page: the QR code of an expired amount is blurred, also the one the server draws
+- Payment page: without JavaScript, the time the amount is guaranteed reads in minutes and seconds
+  (4:20), as the script shows it
+
+Requires hardcastle/ledger-direct-core 0.13.2. Run bin/magento setup:upgrade after the update. With
+the module under app/code, require the core at project level again:
+composer require hardcastle/ledger-direct-core:^0.13.2

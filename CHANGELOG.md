@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.2
 
 - Payment page: the QR code of an expired amount is blurred, also the one the server draws (payment-ui 0.6.1)
 - Payment page: without JavaScript, the time the amount is guaranteed reads in minutes and seconds (4:20), as the
