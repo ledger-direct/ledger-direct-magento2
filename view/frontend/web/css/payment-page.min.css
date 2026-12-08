@@ -153,7 +153,8 @@
 .ld-qr[open] summary { margin-bottom: .5rem; }
 .ld-qr-box { position: relative; display: inline-block; margin: .25rem auto .75rem; padding: 12px; background: #fff; border: 1px solid var(--ld-border); border-radius: 12px; }
 .ld-qr-box svg, .ld-qr-box img { display: block; width: 216px; height: 216px; }
-.ld-qr-box.is-void svg { filter: blur(6px); opacity: .35; }
+/* The code in [data-ld-qr], whatever draws it: the server's <img> or the script's <svg> */
+.ld-qr-box.is-void [data-ld-qr] > * { filter: blur(6px); opacity: .35; }
 .ld-qr-void { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 600; color: #5d6672; font-size: .9rem; padding: 1rem; }
 /* .ld-page p sets every paragraph's margin to 0; the caption needs its auto margins back to sit under the code */
 .ld-page .ld-qr-caption { margin: 0 auto; max-width: 280px; font-size: .88rem; color: var(--ld-muted); }
