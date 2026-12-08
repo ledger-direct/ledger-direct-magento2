@@ -142,7 +142,8 @@ $walletsSrc = $block->getViewFileUrl('Hardcastle_LedgerDirect::js/ledger-direct-
 
                         <?php if ($v['has_expiry']): ?>
                             <div class="ld-timer" data-ld-timer data-ld-block="waiting" aria-live="off" <?= $state !== 'waiting' ? 'hidden' : '' ?>>
-                                <?= /* @noEscape */ __('LedgerDirect.paymentPage.quoteValidFor', '<strong data-ld-countdown>' . (int) ($v['seconds_left'] ?? 0) . '</strong>') ?>
+                                <?php /* Minutes and seconds (m:ss), as the script writes them into the same place every second. */ ?>
+                                <?= /* @noEscape */ __('LedgerDirect.paymentPage.quoteValidFor', '<strong data-ld-countdown>' . $escaper->escapeHtml($v['countdown']) . '</strong>') ?>
                                 <div class="ld-timer-bar" aria-hidden="true"><span data-ld-timer-bar style="width: 100%"></span></div>
                             </div>
                         <?php endif; ?>

@@ -16,6 +16,7 @@ use Magento\Framework\View\Asset\Repository;
 use Magento\Framework\View\Element\Template;
 use Magento\Store\Api\Data\StoreInterface;
 use Magento\Store\Model\StoreManagerInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Hardcastle\LedgerDirect\Model\Explorer;
@@ -29,6 +30,8 @@ class PaymentPageTest extends TestCase
 {
     private const ACCOUNT = 'raXkRCAYkqaoFYCeVej93SzCTtiAbbRzAg';
     private const NOW = 1_700_000_000;
+    private const TEMPLATE = __DIR__ . '/../../../view/frontend/templates/payment/index.phtml';
+    private const SCRIPT = __DIR__ . '/../../../view/frontend/web/js/ledger-direct-payment-ui/payment-page.min.js';
 
     /** @var SystemConfig|MockObject */
     private $config;
@@ -78,6 +81,7 @@ class PaymentPageTest extends TestCase
 
         self::assertSame('waiting', $view['state']);
         self::assertSame(200, $view['seconds_left']);
+        self::assertSame('3:20', $view['countdown']);
         self::assertSame('0.83211', $view['amount']);
         self::assertSame('0.83211', $view['amount_due']);
         self::assertSame('832110', $view['amount_drops']);
@@ -157,6 +161,65 @@ class PaymentPageTest extends TestCase
         self::assertSame('1.201763', $this->viewModel->rate(1.2017633333333));
         self::assertSame('0.00001', $this->viewModel->rate(0.00001));
         self::assertSame('2', $this->viewModel->rate(2.0));
+    }
+
+    /**
+     * The time the amount is guaranteed, in the form the page script writes into the same place
+     * every second. Without JavaScript this is what the customer reads in front of "minutes".
+     *
+     * @dataProvider times
+     */
+    #[DataProvider('times')]
+    public function testTheTimeLeftReadsInMinutesAndSeconds(?int $secondsLeft, string $shown): void
+    {
+        self::assertSame($shown, $this->viewModel->countdown($secondsLeft));
+    }
+
+    /**
+     * @return array<string, array{0: int|null, 1: string}>
+     */
+    public static function times(): array
+    {
+        return [
+            '260 seconds' => [260, '4:20'],
+            'under a minute' => [59, '0:59'],
+            'one second' => [1, '0:01'],
+            'exactly a minute' => [60, '1:00'],
+            'one second past a minute' => [61, '1:01'],
+            'a quarter of an hour' => [900, '15:00'],
+            'an hour' => [3600, '60:00'],
+            'none left' => [0, '0:00'],
+            'past' => [-5, '0:00'],
+            'not known' => [null, '0:00'],
+        ];
+    }
+
+    /**
+     * The template puts the view model's minutes and seconds into [data-ld-countdown], not the
+     * seconds the script counts down from.
+     */
+    public function testTheTemplateShowsTheTimeLeftInMinutesAndSeconds(): void
+    {
+        $template = (string) file_get_contents(self::TEMPLATE);
+
+        self::assertSame(1, preg_match_all('#<strong data-ld-countdown>\' \. (.+?) \. \'</strong>#', $template, $matches));
+        self::assertSame('$escaper->escapeHtml($v[\'countdown\'])', $matches[1][0]);
+    }
+
+    /**
+     * What the shipped script writes into [data-ld-countdown] every second: whole minutes, a
+     * colon, the seconds with two digits. The server's value has to be in the same form.
+     */
+    public function testTheScriptWritesMinutesAndSecondsIntoTheSamePlace(): void
+    {
+        $script = (string) file_get_contents(self::SCRIPT);
+
+        self::assertMatchesRegularExpression(
+            '/"\[data-ld-countdown\]".{0,200}?(\w+)=Math\.floor\((\w+)\/60\),(\w+)=\2%60;'
+            . '\w+\.textContent=\1\+":"\+\(\3<10\?"0":""\)\+\3/',
+            $script,
+            'payment-ui writes the countdown in another form now: change countdown() and this test with it'
+        );
     }
 
     public function testTheStoreLogoFallsBackToTheThemesAndTheMonogramIsTheFirstLetter(): void

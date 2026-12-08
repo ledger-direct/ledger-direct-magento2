@@ -37,8 +37,8 @@ use Magento\Store\Model\StoreManagerInterface;
  *
  * Every amount is the core's plain decimal as the DTO carries it (amount requested,
  * paid, outstanding); nothing here rounds. The one computation is the progress bar's
- * width, never shown as a number, and the one formatting is the exchange rate's,
- * which is not an amount. The payment request behind the QR code and the accent rule
+ * width, never shown as a number, and the two formattings are the exchange rate's and
+ * the time left's, neither an amount. The payment request behind the QR code and the accent rule
  * come from the core (PaymentUri, AccentColor), so every LedgerDirect plugin renders
  * the same request and applies the same rule.
  */
@@ -141,6 +141,7 @@ class PaymentPage implements ArgumentInterface
         return [
             'state' => $state,
             'seconds_left' => $status->secondsLeft,
+            'countdown' => $this->countdown($status->secondsLeft),
             'has_expiry' => (bool) $block->getData('has_expiry'),
             'quote_seconds' => $this->config->getQuoteExpirySeconds(),
             'asset' => $asset?->code ?? 'XRP',
@@ -222,6 +223,22 @@ class PaymentPage implements ArgumentInterface
         $decimal = number_format($rate, self::RATE_DECIMALS, '.', '');
 
         return str_contains($decimal, '.') ? rtrim(rtrim($decimal, '0'), '.') : $decimal;
+    }
+
+    /**
+     * The time the amount is guaranteed, as the page script writes it into [data-ld-countdown]
+     *
+     * Whole minutes, a colon, the seconds with two digits (260 is "4:20"). None left, or no
+     * expiry known, is "0:00".
+     *
+     * @param int|null $secondsLeft
+     * @return string
+     */
+    public function countdown(?int $secondsLeft): string
+    {
+        $seconds = max(0, $secondsLeft ?? 0);
+
+        return sprintf('%d:%02d', intdiv($seconds, 60), $seconds % 60);
     }
 
     /**

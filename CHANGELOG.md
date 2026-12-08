@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Payment page: without JavaScript, the time the amount is guaranteed reads in minutes and seconds (4:20), as the
+  script shows it
+
 ## 1.4.1
 
 - Try shop (`dev/try`): RLUSD and USDC are switched on each by itself. While one issuer is not on the
