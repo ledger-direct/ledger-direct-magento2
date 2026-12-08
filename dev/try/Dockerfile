@@ -31,7 +31,7 @@ RUN install-php-extensions bcmath ftp gd gmp intl pdo_mysql soap sockets xsl zip
 COPY dev/try/docker/php.ini /usr/local/etc/php/conf.d/zz-ledger-direct-try.ini
 
 FROM base AS build
-ARG MAGENTO_VERSION=2.4.8-p5
+ARG MAGENTO_VERSION=2.4.9
 # The version the module is installed as. Release builds pass the git tag.
 ARG LD_VERSION=dev-try
 # The mirror occasionally drops an HTTP/2 stream when many downloads run at once (curl error 18):
@@ -46,14 +46,21 @@ RUN --mount=type=cache,target=/var/cache/composer \
       "magento/project-community-edition:${MAGENTO_VERSION}" .
 # The module from this checkout, through a path repository that copies it into vendor/ — the same
 # place and the same dependency resolution as `composer require` from Packagist.
+#
+# --no-blocking: Composer 2.9+ refuses dependency versions with known security advisories, and
+# Magento resolves several hundred packages afresh on every build. A new advisory against one of
+# Magento's dependencies with no fixed version inside Magento's constraints (web-token/jwt-framework
+# 3.x for 2.4.8-p5) would stop every build of this image and the pull request checks with it. The
+# audit after the install lists what the image ships with, without failing the build.
 COPY . /opt/ledger-direct/module
 RUN --mount=type=cache,target=/var/cache/composer \
     composer config repositories.ledger-direct "{\"type\":\"path\",\"url\":\"/opt/ledger-direct/module\",\"options\":{\"symlink\":false,\"versions\":{\"hardcastle/ledger-direct-magento2\":\"${LD_VERSION}\"}}}" \
  && composer require --no-interaction --no-update "hardcastle/ledger-direct-magento2:${LD_VERSION}" \
  && for attempt in 1 2 3; do \
-      composer install --no-interaction --no-progress --no-dev --optimize-autoloader && break; \
+      composer install --no-interaction --no-progress --no-dev --optimize-autoloader --no-blocking && break; \
       [ "$attempt" = 3 ] && exit 1; echo "composer install failed (attempt $attempt), retrying"; sleep 10; \
     done \
+ && { composer audit --no-dev --locked --abandoned=ignore || echo "composer audit: advisories above, the build goes on"; } \
  && rm -rf /opt/ledger-direct/module
 
 # The shop's testnet wallet tool (hardcastle/xrpl_php), in a vendor/ of its own: it runs as a separate
@@ -69,7 +76,7 @@ RUN --mount=type=cache,target=/var/cache/composer \
 
 FROM base AS runtime
 ARG LD_VERSION=dev-try
-ARG MAGENTO_VERSION=2.4.8-p5
+ARG MAGENTO_VERSION=2.4.9
 LABEL org.opencontainers.image.title="LedgerDirect for Magento 2 — try it" \
       org.opencontainers.image.description="Magento Open Source with the LedgerDirect XRPL payment module, on the XRP Ledger testnet. For trying the module, not for production." \
       org.opencontainers.image.source="https://github.com/ledger-direct/ledger-direct-magento2" \
