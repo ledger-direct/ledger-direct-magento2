@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
 - Needs `hardcastle/ledger-direct-core` 0.14.1. The payment status endpoint answers in the core's status schema 2:
   `schema_version` is 2 and the answer has a key `refund`, which stays `null`. The five states are unchanged. With the
