@@ -64,6 +64,7 @@ class RefundServicesTest extends TestCase
             $this->parts['transactions'][$chain],
             self::property(self::property($service, 'receivedPayments'), 'transactions')
         );
+        $this->assertSame($this->parts['transactions'][$chain], $services->transactions($chain));
         $this->assertSame(['XRPL', 'XAHAU'], $services->chains());
     }
 

@@ -4,6 +4,9 @@
 
 - Creates two tables for refund records, `ledger_direct_xrpl_refund` and `ledger_direct_xahau_refund`, and two for
   notices about them per chain (`…_refund_notice`, `…_refund_notice_read`)
+- REST routes under `/V1/ledger-direct/` for admin users with an admin token; integration tokens are refused. Text
+  with a character outside the Basic Multilingual Plane (an emoji) is refused (`invalid_request`), and an admin user
+  whose name has one cannot create a refund (`user_name_unsupported`)
 - Try shop (`dev/try`): its wallet tool installs again while every Guzzle release outside the week-long cooldown
   has a security advisory; advisories no longer stop the image build, `composer audit` lists them
 

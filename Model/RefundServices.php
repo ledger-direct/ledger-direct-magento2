@@ -120,7 +120,7 @@ class RefundServices
         if (!isset($this->services[$chain])) {
             $this->services[$chain] = new RefundService(
                 client: $this->chainServices->client($chain),
-                transactions: $this->transactionRepositories[$chain] ?? $this->unknown($chain),
+                transactions: $this->transactions($chain),
                 refunds: $this->repository($chain),
                 logger: $this->logger,
                 chain: $chain,
@@ -141,6 +141,17 @@ class RefundServices
     public function repository(string $chain): RefundRepositoryInterface
     {
         return $this->refundRepositories[$chain] ?? $this->unknown($chain);
+    }
+
+    /**
+     * The transaction table of a chain, which the refunds of its payments are counted against
+     *
+     * @param string $chain
+     * @return XrplTransactionRepositoryInterface
+     */
+    public function transactions(string $chain): XrplTransactionRepositoryInterface
+    {
+        return $this->transactionRepositories[$chain] ?? $this->unknown($chain);
     }
 
     /**

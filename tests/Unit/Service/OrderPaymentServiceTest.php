@@ -502,6 +502,28 @@ class OrderPaymentServiceTest extends TestCase
     }
 
     /**
+     * What a sync came to, for the admin's "Refresh" and a refund's look: read, held back by the
+     * throttle, or failed at the node, which is still logged and not thrown.
+     */
+    public function testASyncSaysWhatItCameTo(): void
+    {
+        $this->transactionRepository->method('getLastSyncedLedgerIndex')->willReturn(null);
+        $throttle = new SyncThrottle(new InMemoryCache(), new NullLogger());
+        $service = $this->createService(throttle: $throttle);
+
+        $this->assertSame('synced', $service->syncAccount('XRPL', 'rAddr', 'testnet', true));
+        $this->assertSame('throttled', $service->syncAccount('XRPL', 'rAddr', 'testnet', true));
+        $this->assertSame('synced', $service->syncAccount('XRPL', 'rAddr', 'testnet', false));
+
+        $this->logger->expects($this->once())->method('warning');
+        $this->assertSame(
+            'failed',
+            $this->createService(httpClient: new StubHttpClient(2.5, [], 503))
+                ->syncAccount('XRPL', 'rAddr', 'testnet', false)
+        );
+    }
+
+    /**
      * @return string[]
      */
     private function nodeRequests(StubHttpClient $httpClient): array

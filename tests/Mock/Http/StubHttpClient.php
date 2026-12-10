@@ -67,11 +67,13 @@ class StubHttpClient implements ClientInterface
         }
 
         if ($request->getMethod() === 'POST') {
-            // XRPL JSON-RPC (account_tx)
+            // XRPL JSON-RPC: account_tx, and server_state's validated ledger in the same answer
             return self::json([
                 'result' => [
                     'transactions' => $this->ledgerTransactions,
                     'marker' => null,
+                    'ledger_index_max' => 22_475_500,
+                    'state' => ['validated_ledger' => ['seq' => 22_475_500]],
                 ],
             ], $this->rpcHttpStatus);
         }
