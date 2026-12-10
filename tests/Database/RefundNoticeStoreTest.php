@@ -44,18 +44,18 @@ class RefundNoticeStoreTest extends TestCase
 
         $this->assertSame(
             [
-                ['id' => $two, 'kind' => 'destination', 'text' => 'Two', 'created_at' => 1_800_000_002],
-                ['id' => $one, 'kind' => 'destination', 'text' => 'One <b>', 'created_at' => 1_800_000_001],
+                ['chain' => 'XRPL', 'id' => $two, 'text' => 'Two', 'created_at' => 1_800_000_002],
+                ['chain' => 'XRPL', 'id' => $one, 'text' => 'One <b>', 'created_at' => 1_800_000_001],
             ],
-            $store->unread('XRPL', 3, [RefundNoticeStore::KIND_DESTINATION])
+            $store->unread(3, RefundNoticeStore::KIND_DESTINATION)
         );
 
         $this->assertSame(2, $store->markRead('XRPL', 3, RefundNoticeStore::KIND_DESTINATION, $two, 1_800_000_010));
         $this->assertSame(0, $store->markRead('XRPL', 3, RefundNoticeStore::KIND_DESTINATION, $two, 1_800_000_011));
 
-        $this->assertSame([], $store->unread('XRPL', 3, [RefundNoticeStore::KIND_DESTINATION]));
-        $this->assertCount(2, $store->unread('XRPL', 4, [RefundNoticeStore::KIND_DESTINATION]), 'another user still has them');
-        $this->assertCount(1, $store->unread('XRPL', 3, [RefundNoticeStore::KIND_FINDING]), 'another kind is not marked');
+        $this->assertSame([], $store->unread(3, RefundNoticeStore::KIND_DESTINATION));
+        $this->assertCount(2, $store->unread(4, RefundNoticeStore::KIND_DESTINATION), 'another user still has them');
+        $this->assertCount(1, $store->unread(3, RefundNoticeStore::KIND_FINDING), 'another kind is not marked');
     }
 
     public function testANoticeAfterTheOneMarkedStaysUnread(): void
@@ -66,16 +66,37 @@ class RefundNoticeStoreTest extends TestCase
 
         $store->markRead('XRPL', 3, RefundNoticeStore::KIND_FINDING, $seen, 1_800_000_010);
 
-        $this->assertSame([$later], array_column($store->unread('XRPL', 3, [RefundNoticeStore::KIND_FINDING]), 'id'));
+        $this->assertSame([$later], array_column($store->unread(3, RefundNoticeStore::KIND_FINDING), 'id'));
     }
 
-    public function testEachChainHasItsOwnNotices(): void
+    /**
+     * Both chains in one answer and one query, newest first; marking read stays per chain
+     */
+    public function testBothChainsAreReadInOneQuery(): void
     {
         $store = $this->store();
-        $store->add(self::aRefund(1, 'XAHAU'), RefundNoticeStore::KIND_FINDING, 'On Xahau', 1_800_000_001);
+        $store->add(self::aRefund(1, 'XAHAU'), RefundNoticeStore::KIND_FINDING, 'Xahau, old', 1_800_000_001);
+        $store->add(self::aRefund(2), RefundNoticeStore::KIND_FINDING, 'XRPL, between', 1_800_000_002);
+        $newest = $store->add(self::aRefund(3, 'XAHAU'), RefundNoticeStore::KIND_FINDING, 'Xahau, new', 1_800_000_003);
 
-        $this->assertSame([], $store->unread('XRPL', 3, [RefundNoticeStore::KIND_FINDING]));
-        $this->assertSame(['On Xahau'], array_column($store->unread('XAHAU', 3, [RefundNoticeStore::KIND_FINDING]), 'text'));
+        $profiler = self::connection()->getProfiler();
+        $profiler->clear();
+        $profiler->setEnabled(true);
+        try {
+            $unread = $store->unread(3, RefundNoticeStore::KIND_FINDING);
+            $queries = $profiler->getTotalNumQueries();
+        } finally {
+            $profiler->setEnabled(false);
+        }
+
+        $this->assertSame(1, $queries);
+        $this->assertSame(
+            [['XAHAU', 'Xahau, new'], ['XRPL', 'XRPL, between'], ['XAHAU', 'Xahau, old']],
+            array_map(static fn (array $notice): array => [$notice['chain'], $notice['text']], $unread)
+        );
+
+        $store->markRead('XAHAU', 3, RefundNoticeStore::KIND_FINDING, $newest, 1_800_000_010);
+        $this->assertSame(['XRPL, between'], array_column($store->unread(3, RefundNoticeStore::KIND_FINDING), 'text'));
     }
 
     private function store(): RefundNoticeStore

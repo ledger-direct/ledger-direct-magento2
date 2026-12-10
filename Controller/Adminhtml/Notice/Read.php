@@ -14,7 +14,7 @@ use Throwable;
 
 /**
  * Marks the refund notices of one kind read for the admin user who sends it, up to the newest
- * notice of each chain the message showed them (RefundNoticeMessage's button)
+ * notice of each chain the banner counted for them (RefundNoticeBanner's button)
  *
  * POST with the form key only; Magento refuses anything else before this runs. Read is per user:
  * nobody marks a notice read for anybody else (RefundNoticeStore). A user without the right for a
