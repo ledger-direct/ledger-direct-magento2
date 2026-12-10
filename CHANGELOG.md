@@ -7,6 +7,8 @@
   module under `app/code`, require the core at project level again (`composer require
   hardcastle/ledger-direct-core:^0.14.1`)
 - With the core's 0.14.0, a delivered amount of zero counts as no payment
+- `bin/magento setup:di:compile` works in shops installed without dev packages. It stopped at the core's test kit
+  (`Class "PHPUnit\Framework\TestCase" not found`) wherever PHPUnit was not installed
 
 ## 1.4.2
 

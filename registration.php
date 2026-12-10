@@ -12,6 +12,11 @@ ComponentRegistrar::register(ComponentRegistrar::MODULE, 'Hardcastle_LedgerDirec
  * Without this, the di.xml arguments are silently dropped in compiled (production) mode and
  * the core's constructors fall back to their bare PSR interfaces. Composer records where the
  * package was installed, which covers both an app/code and a vendor installation of this module.
+ *
+ * The path is resolved first. Composer reports it as vendor/composer/../hardcastle/..., and
+ * setup:di:compile leaves out a library's Test* directories only when their path starts with
+ * the registered one. Unresolved, it compiles the core's test kit (src/Testing), whose contract
+ * test cases extend PHPUnit's TestCase, and fails wherever PHPUnit is not installed.
  */
 if (class_exists(\Composer\InstalledVersions::class)
     && \Composer\InstalledVersions::isInstalled('hardcastle/ledger-direct-core')
@@ -19,10 +24,12 @@ if (class_exists(\Composer\InstalledVersions::class)
     $ledgerDirectCorePath = \Composer\InstalledVersions::getInstallPath('hardcastle/ledger-direct-core');
 
     if ($ledgerDirectCorePath !== null) {
+        $ledgerDirectCoreSource = $ledgerDirectCorePath . '/src';
         ComponentRegistrar::register(
             ComponentRegistrar::LIBRARY,
             'hardcastle/ledger-direct-core',
-            $ledgerDirectCorePath . '/src'
+            (new \Magento\Framework\Filesystem\Driver\File())->getRealPath($ledgerDirectCoreSource)
+                ?: $ledgerDirectCoreSource
         );
     }
 }

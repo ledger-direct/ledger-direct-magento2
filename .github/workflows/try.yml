@@ -93,6 +93,17 @@ jobs:
           cache-from: type=gha,scope=try-magento
           cache-to: type=gha,mode=max,scope=try-magento
 
+      # Production shops install without dev packages and compile. The image is built the same way
+      # (--no-dev), so PHPUnit is missing here as it is there: anything the compiler scans that
+      # needs it fails this step.
+      - name: Compile without dev packages
+        run: |
+          docker run --rm --entrypoint bash "$IMAGE:ci" -c '
+            set -e
+            test ! -d vendor/phpunit/phpunit
+            php bin/magento module:enable --all > /dev/null
+            php -d memory_limit=-1 bin/magento setup:di:compile'
+
       - name: Start the stack
         working-directory: dev/try
         env:
