@@ -5,8 +5,11 @@ namespace Hardcastle\LedgerDirect\Tests\Unit;
 
 use Hardcastle\LedgerDirect\Core\Xrpl\RefundSchema;
 use Hardcastle\LedgerDirect\Setup\Patch\Schema\CreateRefundTables;
+use Magento\Framework\App\DeploymentConfig;
 use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\Config\ConfigOptionsListConstants;
 use Magento\Framework\DB\Adapter\AdapterInterface;
+use Magento\Framework\Model\ResourceModel\Type\Db\ConnectionFactoryInterface;
 use Magento\Framework\Setup\Patch\PatchRevertableInterface;
 use Magento\Framework\Setup\SchemaSetupInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -75,23 +78,44 @@ class RefundDbSchemaTest extends TestCase
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
         SQL;
 
-    public function testThePatchRunsTheCoresStatementsForBothChainsWithTheTablePrefix(): void
-    {
+    /**
+     * The tables get the names the repository looks for: Magento's own ResourceConnection decides,
+     * and it leaves a name alone that already starts with the configured prefix.
+     *
+     * @dataProvider tablePrefixes
+     */
+    #[DataProvider('tablePrefixes')]
+    public function testThePatchRunsTheCoresStatementsForBothChainsUnderTheNamesMagentoUses(
+        string $configured,
+        string $prefix
+    ): void {
         $executed = [];
         $connection = $this->createStub(AdapterInterface::class);
         $connection->method('query')->willReturnCallback(function (string $sql) use (&$executed) {
             $executed[] = $sql;
             return null;
         });
+        $connection->method('getTableName')->willReturnArgument(0);
         $setup = $this->createStub(SchemaSetupInterface::class);
         $setup->method('getConnection')->willReturn($connection);
-        $resourceConnection = $this->createStub(ResourceConnection::class);
-        $resourceConnection->method('getTablePrefix')->willReturn('shop_');
+        $config = $this->createStub(ResourceConnection\ConfigInterface::class);
+        $config->method('getConnectionName')->willReturn('default');
+        // The prefix as a shop configures it, in app/etc/env.php.
+        $deploymentConfig = $this->createStub(DeploymentConfig::class);
+        $deploymentConfig->method('get')->willReturnCallback(
+            static fn (string $path) => match ($path) {
+                ConfigOptionsListConstants::CONFIG_PATH_DB_PREFIX => $configured,
+                ConfigOptionsListConstants::CONFIG_PATH_DB_CONNECTIONS . '/default' => ['host' => 'localhost'],
+            }
+        );
+        $connectionFactory = $this->createStub(ConnectionFactoryInterface::class);
+        $connectionFactory->method('create')->willReturn($connection);
+        $resourceConnection = new ResourceConnection($config, $connectionFactory, $deploymentConfig);
 
         (new CreateRefundTables($setup, $resourceConnection))->apply();
 
         $this->assertSame(
-            array_merge(RefundSchema::mysql('shop_', chain: 'XRPL'), RefundSchema::mysql('shop_', chain: 'XAHAU')),
+            array_merge(RefundSchema::mysql($prefix, chain: 'XRPL'), RefundSchema::mysql($prefix, chain: 'XAHAU')),
             $executed
         );
     }
@@ -135,6 +159,13 @@ class RefundDbSchemaTest extends TestCase
             )
         );
         $this->assertFileDoesNotExist(dirname(__DIR__, 2) . '/Setup/Uninstall.php');
+    }
+
+    public static function tablePrefixes(): iterable
+    {
+        yield 'none' => ['', ''];
+        yield 'shop_' => ['shop_', 'shop_'];
+        yield 'led, the start of the names' => ['led', ''];
     }
 
     public static function chains(): iterable

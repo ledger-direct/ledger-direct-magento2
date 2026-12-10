@@ -74,6 +74,32 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
     }
 
     /**
+     * The table compares text without regard to case, accents and trailing spaces; the core's
+     * contract compares exactly.
+     */
+    public function testALookupFindsOnlyTheExactValue(): void
+    {
+        $repository = $this->repository();
+        $refund = $this->refundBy(1, 'admin', platformReference: 'Order-A');
+        $this->assertTrue($repository->insert($refund));
+        $otherCase = static fn (string $value): string => strtolower($value) === $value
+            ? strtoupper($value)
+            : strtolower($value);
+
+        $this->assertEquals([$refund], $repository->findByPlatformReference('Order-A'));
+        $this->assertSame([], $repository->findByPlatformReference('order-a'));
+        $this->assertSame([], $repository->findByPlatformReference('Order-A '));
+        $this->assertSame([], $repository->findByPlatformReference('Ordér-A'));
+        $this->assertEquals([$refund], $repository->findByDestination('testnet', self::MERCHANT, self::CUSTOMER));
+        $this->assertSame([], $repository->findByDestination('testnet', self::MERCHANT, $otherCase(self::CUSTOMER)));
+        $this->assertSame([], $repository->findByDestination('testnet', $otherCase(self::MERCHANT), self::CUSTOMER));
+        $this->assertSame([], $repository->findWatched('testnet', $otherCase(self::MERCHANT), 0));
+        $this->assertNull($repository->findByReference('testnet', $otherCase($refund->reference)));
+        $this->assertSame([], $repository->findBySource('testnet', $otherCase($refund->sourceHash)));
+        $this->assertSame([], $repository->findBySource('TESTNET', $refund->sourceHash));
+    }
+
+    /**
      * Magento's connection runs without a strict SQL mode: the database would cut such a value
      * and store the rest, a fiat amount as another number.
      */
@@ -116,21 +142,26 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
     }
 
     /**
-     * A refund of this chain by a named creator and, optionally, with a fiat amount
+     * A refund of this chain by a named creator, optionally with a fiat amount or for another order
      *
      * @param int $number
      * @param string $createdBy
      * @param string|null $fiatAmount
+     * @param string $platformReference
      * @return Refund
      */
-    private function refundBy(int $number, string $createdBy, ?string $fiatAmount = null): Refund
-    {
+    private function refundBy(
+        int $number,
+        string $createdBy,
+        ?string $fiatAmount = null,
+        string $platformReference = '42'
+    ): Refund {
         return Refund::request(
             id: str_pad(dechex($number), 32, '0', STR_PAD_LEFT),
             chain: $this->chain(),
             network: 'testnet',
             purpose: Refund::PURPOSE_ORDER_REFUND,
-            platformReference: '42',
+            platformReference: $platformReference,
             sourceHash: self::hash('source', $number),
             serial: 1,
             payingAccount: self::MERCHANT,

@@ -128,18 +128,10 @@ class MagentoRefundRepository implements RefundRepositoryInterface
 
     /**
      * @inheritdoc
-     *
-     * A refund id is 32 lower-case hex digits, and only that is looked up: the table compares
-     * text without regard to case, so the same id in upper case would find the refund too, and
-     * one refund would be reachable under more than one id.
      */
     public function find(string $id): ?Refund
     {
-        if (preg_match('/^[0-9a-f]{32}\z/', $id) !== 1) {
-            return null;
-        }
-
-        return $this->select(['id = ?' => $id])[0] ?? null;
+        return $this->select(['id' => $id])[0] ?? null;
     }
 
     /**
@@ -147,7 +139,7 @@ class MagentoRefundRepository implements RefundRepositoryInterface
      */
     public function findByReference(string $network, string $reference): ?Refund
     {
-        return $this->select(['network = ?' => $network, 'reference = ?' => $reference])[0] ?? null;
+        return $this->select(['network' => $network, 'reference' => $reference])[0] ?? null;
     }
 
     /**
@@ -155,7 +147,7 @@ class MagentoRefundRepository implements RefundRepositoryInterface
      */
     public function findBySource(string $network, string $sourceHash): array
     {
-        return $this->select(['network = ?' => $network, 'source_hash = ?' => $sourceHash], ['serial ASC']);
+        return $this->select(['network' => $network, 'source_hash' => $sourceHash], order: ['serial ASC']);
     }
 
     /**
@@ -163,7 +155,7 @@ class MagentoRefundRepository implements RefundRepositoryInterface
      */
     public function findByPlatformReference(string $platformReference): array
     {
-        return $this->select(['platform_reference = ?' => $platformReference]);
+        return $this->select(['platform_reference' => $platformReference]);
     }
 
     /**
@@ -172,9 +164,9 @@ class MagentoRefundRepository implements RefundRepositoryInterface
     public function findByDestination(string $network, string $payingAccount, string $destination): array
     {
         return $this->select([
-            'network = ?' => $network,
-            'paying_account = ?' => $payingAccount,
-            'destination = ?' => $destination,
+            'network' => $network,
+            'paying_account' => $payingAccount,
+            'destination' => $destination,
         ]);
     }
 
@@ -183,11 +175,10 @@ class MagentoRefundRepository implements RefundRepositoryInterface
      */
     public function findWatched(string $network, string $payingAccount, int $closedSince): array
     {
-        return $this->select([
-            'network = ?' => $network,
-            'paying_account = ?' => $payingAccount,
-            $this->watched($closedSince) => null,
-        ]);
+        return $this->select(
+            ['network' => $network, 'paying_account' => $payingAccount],
+            $this->watched($closedSince)
+        );
     }
 
     /**
@@ -221,21 +212,31 @@ class MagentoRefundRepository implements RefundRepositoryInterface
     }
 
     /**
-     * The refunds that meet every condition
+     * The refunds whose columns hold exactly the given values
      *
-     * Oldest first unless told otherwise, with the id as the tie-break so the order is total.
+     * Oldest first unless told otherwise, with the id as the tie-break so the order is total. The
+     * table compares text without regard to case, accents and trailing spaces: the first comparison
+     * finds the rows through an index, the second, byte for byte, keeps only the exact value, as
+     * the core's contract asks. `Order-A` is not `order-a`, and neither are two accounts.
      *
-     * @param array $conditions a condition with one placeholder and its value, or a complete
-     *     condition and null
+     * @param array $values column => value
+     * @param string|null $condition a further, complete condition
      * @param string[] $order
      * @return Refund[]
      */
-    private function select(array $conditions, array $order = ['created_at ASC', 'id ASC']): array
-    {
+    private function select(
+        array $values,
+        ?string $condition = null,
+        array $order = ['created_at ASC', 'id ASC']
+    ): array {
         $connection = $this->getConnection();
         $select = $connection->select()->from($this->getTableName(), Refund::COLUMNS);
-        foreach ($conditions as $condition => $value) {
-            $select->where($condition, $value);
+        foreach ($values as $column => $value) {
+            $column = $connection->quoteIdentifier($column);
+            $select->where($column . ' = ?', $value)->where('BINARY ' . $column . ' = ?', $value);
+        }
+        if ($condition !== null) {
+            $select->where($condition);
         }
         $select->order($order);
 

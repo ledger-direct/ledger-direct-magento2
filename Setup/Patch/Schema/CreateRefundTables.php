@@ -7,6 +7,7 @@ use Hardcastle\LedgerDirect\Core\Xrpl\RefundSchema;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\Setup\Patch\SchemaPatchInterface;
 use Magento\Framework\Setup\SchemaSetupInterface;
+use UnexpectedValueException;
 
 /**
  * The refund tables, `ledger_direct_xrpl_refund` and `ledger_direct_xahau_refund`, created with
@@ -48,15 +49,39 @@ class CreateRefundTables implements SchemaPatchInterface
     public function apply(): self
     {
         $connection = $this->schemaSetup->getConnection();
-        $prefix = (string) $this->resourceConnection->getTablePrefix();
 
         foreach ([ChainCatalog::XRPL, ChainCatalog::XAHAU] as $chain) {
-            foreach (RefundSchema::mysql($prefix, chain: $chain) as $statement) {
+            foreach (RefundSchema::mysql($this->prefixOf($chain), chain: $chain) as $statement) {
                 $connection->query($statement);
             }
         }
 
         return $this;
+    }
+
+    /**
+     * What Magento puts in front of the name of a chain's refund table
+     *
+     * The repository reaches the table through ResourceConnection::getTableName(), which adds the
+     * configured table prefix only to a name that does not start with it already: with the prefix
+     * "led" the table stays `ledger_direct_xrpl_refund`. The patch creates it under that name.
+     *
+     * @param string $chain
+     * @return string
+     */
+    private function prefixOf(string $chain): string
+    {
+        $table = (string) array_key_first(RefundSchema::tables($chain));
+        $name = $this->resourceConnection->getTableName($table);
+        if (!str_ends_with($name, $table)) {
+            throw new UnexpectedValueException(sprintf(
+                'The table %s is mapped to %s; the refund tables are created under their own names only.',
+                $table,
+                $name
+            ));
+        }
+
+        return substr($name, 0, -strlen($table));
     }
 
     /**
