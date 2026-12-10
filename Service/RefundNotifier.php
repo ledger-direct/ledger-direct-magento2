@@ -16,8 +16,8 @@ use Throwable;
 
 /**
  * Tells the admin what about a refund should not go unseen, in three places: a notice that the
- * system messages show to the users with the right for it, a comment in the order's history, and
- * the log
+ * banner on every admin page shows to the users with the right for it, a comment in the order's
+ * history, and the log
  *
  * - **A finding** (LD-0054): a transaction of the paying account that concerns a refund and did
  *   not execute it, or a payment of the customer on the order after its refund (LD-0096). The

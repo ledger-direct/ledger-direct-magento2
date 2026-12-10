@@ -7,11 +7,12 @@ use Hardcastle\LedgerDirect\Core\Refund\Refund;
 use InvalidArgumentException;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\DB\Adapter\AdapterInterface;
+use Magento\Framework\DB\Select;
 use Magento\Framework\DB\Sql\Expression;
 
 /**
- * The refund notices for the admin: what the system messages show (RefundNoticeMessage), one row
- * per notice, and which admin user has marked which notice read
+ * The refund notices for the admin: what the banner on every admin page shows
+ * (RefundNoticeBanner), one row per notice, and which admin user has marked which notice read
  *
  * Two kinds, and who may see them:
  *
@@ -45,8 +46,8 @@ class RefundNoticeStore
     ];
 
     /**
-     * The most unread notices of one kind read for one user and chain at a time: the system message
-     * is read on every admin page.
+     * The most unread notices of one kind read for one user and chain at a time: the banner is
+     * read on every admin page.
      */
     public const MAX_UNREAD = 200;
 
@@ -143,36 +144,47 @@ class RefundNoticeStore
     }
 
     /**
-     * The notices of these kinds a user has not marked read, newest first, at most MAX_UNREAD
+     * The notices of a kind a user has not marked read, on both chains, newest first
      *
-     * @param string $chain
+     * One query: the banner asks on every admin page. At most MAX_UNREAD per chain; each part
+     * walks the (kind, id) index from the newest notice and looks up the user's read row by
+     * its key.
+     *
      * @param int $userId
-     * @param string[] $kinds
-     * @return array<int, array{id: int, kind: string, text: string, created_at: int}>
+     * @param string $kind KIND_FINDING or KIND_DESTINATION
+     * @return array<int, array{chain: string, id: int, text: string, created_at: int}>
      */
-    public function unread(string $chain, int $userId, array $kinds): array
+    public function unread(int $userId, string $kind): array
     {
-        if ($kinds === []) {
-            return [];
-        }
-
         $connection = $this->connection();
-        $notice = $this->noticeTable($chain);
+        $parts = [];
+        foreach (array_keys($this->tables) as $chain) {
+            $notice = $this->noticeTable($chain);
+            $parts[] = '(' . $connection->select()
+                ->from(['n' => $notice], [
+                    'chain' => new Expression($connection->quote($chain)),
+                    'id' => 'n.id',
+                    'text' => 'n.text',
+                    'created_at' => 'n.created_at',
+                ])
+                ->joinLeft(
+                    ['r' => $notice . '_read'],
+                    $connection->quoteInto('r.notice_id = n.id AND r.user_id = ?', $userId),
+                    []
+                )
+                ->where('r.notice_id IS NULL')
+                ->where('n.kind = ?', $kind)
+                ->order('n.id DESC')
+                ->limit(self::MAX_UNREAD)
+                ->assemble() . ')';
+        }
         $select = $connection->select()
-            ->from(['n' => $notice], ['id', 'kind', 'text', 'created_at'])
-            ->joinLeft(
-                ['r' => $notice . '_read'],
-                $connection->quoteInto('r.notice_id = n.id AND r.user_id = ?', $userId),
-                []
-            )
-            ->where('r.notice_id IS NULL')
-            ->where('n.kind IN (?)', $kinds)
-            ->order('n.id DESC')
-            ->limit(self::MAX_UNREAD);
+            ->union($parts, Select::SQL_UNION_ALL)
+            ->order(['created_at DESC', 'id DESC']);
 
         return array_map(static fn (array $row): array => [
+            'chain' => (string) $row['chain'],
             'id' => (int) $row['id'],
-            'kind' => (string) $row['kind'],
             'text' => (string) $row['text'],
             'created_at' => (int) $row['created_at'],
         ], $connection->fetchAll($select));
