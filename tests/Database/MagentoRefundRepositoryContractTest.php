@@ -11,16 +11,8 @@ use Hardcastle\LedgerDirect\Core\Xrpl\LedgerAmount;
 use Hardcastle\LedgerDirect\Core\Xrpl\RefundSchema;
 use Hardcastle\LedgerDirect\Port\MagentoRefundRepository;
 use Magento\Framework\App\ResourceConnection;
-use Magento\Framework\DB\Adapter\TableNotFoundException;
 use Magento\Framework\DB\Adapter\Pdo\Mysql;
-use Magento\Framework\DB\Logger\Quiet;
-use Magento\Framework\DB\Platform\Quote;
-use Magento\Framework\DB\Select;
-use Magento\Framework\DB\SelectFactory;
-use Magento\Framework\Serialize\Serializer\Json;
-use Magento\Framework\Setup\Declaration\Schema\Dto\Factories\Table as DtoFactoriesTable;
-use Magento\Framework\Stdlib\DateTime;
-use Magento\Framework\Stdlib\StringUtils;
+use Magento\Framework\DB\Adapter\TableNotFoundException;
 
 /**
  * The core's contract for a refund repository, against MySQL or MariaDB through Magento's own
@@ -36,7 +28,7 @@ use Magento\Framework\Stdlib\StringUtils;
  */
 class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCase
 {
-    private static ?Mysql $connection = null;
+    use TestDatabase;
 
     /** @var string[] the tables this test created */
     private array $tables = [];
@@ -130,6 +122,42 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
     }
 
     /**
+     * Through a connection as Magento 2.4.7 opens it (`SET NAMES utf8`) a character outside the
+     * Basic Multilingual Plane is stored as `?`; such a value is refused instead, on insert and on
+     * update, and nothing is stored.
+     */
+    public function testACharacterOutsideTheBasicMultilingualPlaneIsRefusedAndNothingIsStored(): void
+    {
+        $connection = self::connection('SET NAMES utf8');
+        $repository = $this->repositoryOn($this->chain(), $connection);
+        $emoji = "Zo\u{1F600}";
+
+        $probe = array_replace($this->refundBy(9, 'admin')->toRow(), ['id' => 'probe', 'created_by' => $emoji]);
+        $connection->insert((string) end($this->tables), $probe);
+        $this->assertNotSame($emoji, $connection->fetchOne(
+            $connection->select()->from((string) end($this->tables), ['created_by'])->where('id = ?', 'probe')
+        ), 'the connection cannot carry it');
+
+        $byEmoji = $this->refundBy(1, $emoji);
+        try {
+            $repository->insert($byEmoji);
+            $this->fail('A character outside the Basic Multilingual Plane is refused.');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertNull($repository->find($byEmoji->id));
+        }
+
+        $stored = $this->refundBy(2, 'admin');
+        $this->assertTrue($repository->insert($stored));
+        $noteWithEmoji = $this->executed($stored, hash: 2)->booked(1_800_000_700, "Gutschrift \u{1F4B8}");
+        try {
+            $repository->update($noteWithEmoji, $stored->version);
+            $this->fail('A character outside the Basic Multilingual Plane is refused.');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertEquals($stored, $repository->find($stored->id));
+        }
+    }
+
+    /**
      * Only a duplicate means "already stored": any other database error reaches the caller.
      */
     public function testAnErrorOtherThanADuplicateIsNotTakenForOne(): void
@@ -204,9 +232,10 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
      * A repository on a fresh table of the chain, under a prefix of this test's own
      *
      * @param string $chain
+     * @param Mysql|null $connection the one it writes through; the four-byte one by default
      * @return MagentoRefundRepository
      */
-    private function repositoryOn(string $chain): MagentoRefundRepository
+    private function repositoryOn(string $chain, ?Mysql $connection = null): MagentoRefundRepository
     {
         $prefix = 'ld_test_' . bin2hex(random_bytes(4)) . '_';
         foreach (RefundSchema::mysql($prefix, chain: $chain) as $statement) {
@@ -216,57 +245,9 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
         $this->tables[] = $table;
 
         $resourceConnection = $this->createStub(ResourceConnection::class);
-        $resourceConnection->method('getConnection')->willReturn(self::connection());
+        $resourceConnection->method('getConnection')->willReturn($connection ?? self::connection());
         $resourceConnection->method('getTableName')->willReturnArgument(0);
 
         return new MagentoRefundRepository($resourceConnection, $chain, $table);
-    }
-
-    /**
-     * Magento's MySQL adapter, built as the shop's DI builds it, without an installed shop
-     *
-     * @return Mysql
-     */
-    private static function connection(): Mysql
-    {
-        if (self::$connection === null) {
-            $quote = new Quote();
-            $renderers = [
-                'distinct' => new Select\DistinctRenderer(),
-                'columns' => new Select\ColumnsRenderer($quote),
-                'union' => new Select\UnionRenderer(),
-                'from' => new Select\FromRenderer($quote),
-                'where' => new Select\WhereRenderer(),
-                'group' => new Select\GroupRenderer($quote),
-                'having' => new Select\HavingRenderer(),
-                'order' => new Select\OrderRenderer($quote),
-                'limitcount' => new Select\LimitRenderer(),
-                'forupdate' => new Select\ForUpdateRenderer(),
-            ];
-            $sort = 0;
-            foreach ($renderers as $part => $renderer) {
-                $renderers[$part] = ['renderer' => $renderer, 'sort' => $sort += 100, 'part' => $part];
-            }
-
-            self::$connection = new Mysql(
-                new StringUtils(),
-                new DateTime(),
-                new Quiet(),
-                new SelectFactory(new Select\SelectRenderer($renderers)),
-                [
-                    'host' => (string) getenv('LD_TEST_DB_HOST'),
-                    'dbname' => (string) getenv('LD_TEST_DB_NAME'),
-                    'username' => (string) getenv('LD_TEST_DB_USER'),
-                    'password' => (string) getenv('LD_TEST_DB_PASSWORD'),
-                    'initStatements' => 'SET NAMES utf8mb4',
-                ],
-                new Json(),
-                // Builds DDL from declarative schema objects, which these tests do not use. A
-                // parameter since Magento 2.4.8; an extra argument is ignored on 2.4.7.
-                (new \ReflectionClass(DtoFactoriesTable::class))->newInstanceWithoutConstructor()
-            );
-        }
-
-        return self::$connection;
     }
 }
