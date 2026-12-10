@@ -37,7 +37,7 @@ Notes
 
 ## CI
 
-`.github/workflows/ci.yml` runs three jobs on every push/PR:
+`.github/workflows/ci.yml` runs these jobs on every push/PR:
 - `lint` – `php -l` across all module sources.
 - `coding-standard` – `phpcs --standard=Magento2` via `magento/magento-coding-standard`, which is public on packagist.org and needs no credentials.
 - `unit-tests` – builds a real Magento 2.4.7 and 2.4.8 project (for real framework/interface classes to mock against) and runs this module's PHPUnit suite inside it. Magento Open Source comes from Mage-OS's public mirror (https://mirror.mage-os.org/), which needs no access keys, so pull requests from forks run the suite too. Composer's package cache is kept between runs.

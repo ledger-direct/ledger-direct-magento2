@@ -304,6 +304,7 @@ jobs:
         working-directory: magento
         run: composer require --no-interaction --no-blocking "hardcastle/ledger-direct-core:^0.14.1" "bacon/bacon-qr-code:^2.0 || ^3.0"
 
+      # --fail-on-skipped: without the database every case skips, and the job would pass.
       - name: Run database tests
         env:
           LD_TEST_DB_HOST: 127.0.0.1:3306
@@ -312,7 +313,7 @@ jobs:
           LD_TEST_DB_PASSWORD: ld-test
         run: >
           magento/vendor/bin/phpunit -c magento/app/code/Hardcastle/LedgerDirect/tests/phpunit.xml.dist
-          --testsuite "LedgerDirect Database Tests"
+          --testsuite "LedgerDirect Database Tests" --fail-on-skipped
 
   # The same tests against repo.magento.com itself, weekly and on demand, so a gap or a lag in the
   # mirror shows up. Needs the MAGENTO_COMPOSER_AUTH secret:
