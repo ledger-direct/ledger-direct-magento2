@@ -28,7 +28,8 @@ if (class_exists(\Composer\InstalledVersions::class)
         ComponentRegistrar::register(
             ComponentRegistrar::LIBRARY,
             'hardcastle/ledger-direct-core',
-            realpath($ledgerDirectCoreSource) ?: $ledgerDirectCoreSource
+            (new \Magento\Framework\Filesystem\Driver\File())->getRealPath($ledgerDirectCoreSource)
+                ?: $ledgerDirectCoreSource
         );
     }
 }
