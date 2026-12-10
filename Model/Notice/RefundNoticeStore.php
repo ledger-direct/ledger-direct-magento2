@@ -130,6 +130,14 @@ class RefundNoticeStore
         if (!isset(self::RESOURCES[$kind])) {
             throw new InvalidArgumentException(sprintf('Unknown refund notice kind "%s".', $kind));
         }
+        // As MagentoRefundRepository: a connection with `SET NAMES utf8` would store a `?` for a
+        // character outside the Basic Multilingual Plane, and anything not UTF-8 would be cut.
+        if (preg_match('/^[\x{0}-\x{FFFF}]*\z/u', $text . $refund->platformReference) !== 1) {
+            throw new InvalidArgumentException(sprintf(
+                'The notice on refund %s is not UTF-8 or has a character outside the Basic Multilingual Plane.',
+                $refund->id
+            ));
+        }
 
         $connection = $this->connection();
         $connection->insert($this->noticeTable($refund->chain), [

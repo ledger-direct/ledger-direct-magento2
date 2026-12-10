@@ -30,7 +30,10 @@ use Magento\Framework\DB\Sql\Expression;
  *
  * Magento's connection runs without a strict SQL mode, so the database would cut a value that is
  * longer than its column, or not UTF-8, and store the rest. Such a value is refused here instead,
- * before anything is written.
+ * before anything is written. So is a character outside the Basic Multilingual Plane, an emoji
+ * say: Magento 2.4.7 connects with `SET NAMES utf8`, three bytes per character at most, and so
+ * does any shop whose env.php still says so; the database would store a `?` in its place. The
+ * rule holds on every release, so a refund reads back as it was written whatever the connection.
  *
  * **The table is a record, not a cache.** There is deliberately no truncate() and no delete: what
  * a row holds cannot be synced back from the ledger, and with the row gone the payment it
@@ -271,11 +274,13 @@ class MagentoRefundRepository implements RefundRepositoryInterface
 
         $row = $refund->toRow();
         foreach ($row as $column => $value) {
-            if (is_string($value) && (!mb_check_encoding($value, 'UTF-8')
+            // UTF-8 of the Basic Multilingual Plane only; preg_match() fails on anything not UTF-8.
+            if (is_string($value) && (preg_match('/^[\x{0}-\x{FFFF}]*\z/u', $value) !== 1
                 || mb_strlen($value, 'UTF-8') > ($this->lengths[$column] ?? PHP_INT_MAX))
             ) {
                 throw new InvalidArgumentException(sprintf(
-                    'Refund %s: the value of %s is not UTF-8 or longer than the column holds.',
+                    'Refund %s: the value of %s is not UTF-8, has a character outside the Basic '
+                    . 'Multilingual Plane, or is longer than the column holds.',
                     $refund->id,
                     $column
                 ));
