@@ -43,7 +43,9 @@ reviews:
       Magento 2 module (Magento Open Source 2.4.7 and 2.4.8, PHP 8.2-8.4), aimed at the
       Adobe Commerce Marketplace: no deprecated APIs (no ObjectManager::getInstance, no
       AbstractMethod), magento-coding-standard clean, constructor DI only, declarative
-      schema with db_schema_whitelist.json. Class names in etc/*.xml must match the
+      schema in etc/db_schema.xml with no table of the module in db_schema_whitelist.json
+      (Magento drops a whitelisted table while its module is disabled); removing a column,
+      index or constraint takes a schema patch. Class names in etc/*.xml must match the
       file's exact case (Linux). Payment methods are Magento\Payment\Model\Method\Adapter
       virtual types in etc/di.xml.
   - path: tests/**

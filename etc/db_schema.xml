@@ -16,8 +16,15 @@
           derives tags from, not a list of issued tags.
         - the CTID lives in tx_ctid (core 0.9): PostgreSQL reserves ctid as a system column name,
           so the core fixes the column name for every adapter. Installations from before 1.1.2
-          carry the data over through migrateDataFrom; ctid stays whitelisted so the declarative
-          schema drops it afterwards.
+          carry the data over through migrateDataFrom; the schema patch DropLegacyCtidColumn
+          drops ctid afterwards.
+        - no table of this file is listed in db_schema_whitelist.json, and none may be: Magento
+          reads the whitelist of every registered module but the declared schema of enabled
+          modules only, and drops a listed table that nothing declares. With the tables listed,
+          module:disable followed by setup:upgrade dropped them with every row, the
+          destination-tag counters included. Unlisted, they only ever get columns, indexes and
+          column changes from this file; a column, index or constraint that has to go, or an
+          index redefined under its old name, needs a schema patch.
         - every column carries a non-empty comment: with comment="" Magento's declarative schema
           sees a difference on every run (setup:db:status never reports "up to date" and each
           setup:upgrade rewrites both tables).
