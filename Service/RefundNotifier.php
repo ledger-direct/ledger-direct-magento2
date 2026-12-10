@@ -33,6 +33,11 @@ use Throwable;
  * take the rest of the sentence with it, the destination included. So the comment is written as
  * HTML text, and the notice is escaped where it is shown.
  *
+ * A notice must not be lost over a character the notice table refuses (RefundNoticeStore::add()):
+ * a name may hold an emoji, which a connection with `SET NAMES utf8` cannot store. The text is
+ * built once with anything that is not UTF-8 of the Basic Multilingual Plane replaced by U+FFFD,
+ * and the notice and the comment carry that same text.
+ *
  * Telling never fails what it tells about: the finding and the destination are on the refund
  * either way. A notice or a comment that cannot be written is logged.
  */
@@ -185,6 +190,8 @@ class RefundNotifier
      */
     private function tell(Refund $refund, string $kind, string $text, ?OrderInterface $order): void
     {
+        $text = $this->storable($text);
+
         try {
             $this->notices->add($refund, $kind, $text, time());
         } catch (Throwable $error) {
@@ -216,6 +223,27 @@ class RefundNotifier
                 'exception' => $error->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * The text with what the notice table refuses replaced by U+FFFD
+     *
+     * That is bytes that are not UTF-8, and characters outside the Basic Multilingual Plane.
+     *
+     * @param string $text
+     * @return string
+     */
+    private function storable(string $text): string
+    {
+        $substitute = mb_substitute_character();
+        mb_substitute_character(0xFFFD);
+        try {
+            $text = mb_scrub($text, 'UTF-8');
+        } finally {
+            mb_substitute_character($substitute);
+        }
+
+        return (string) preg_replace('/[^\x{0}-\x{FFFF}]/u', "\u{FFFD}", $text);
     }
 
     /**
