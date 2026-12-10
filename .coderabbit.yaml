@@ -45,7 +45,9 @@ reviews:
       AbstractMethod), magento-coding-standard clean, constructor DI only, declarative
       schema in etc/db_schema.xml with no table of the module in db_schema_whitelist.json
       (Magento drops a whitelisted table while its module is disabled); removing a column,
-      index or constraint takes a schema patch. Class names in etc/*.xml must match the
+      index or constraint takes a schema patch. The refund tables
+      (ledger_direct_{xrpl,xahau}_refund) are not declared in etc/db_schema.xml: a schema
+      patch creates them from the core's DDL. Class names in etc/*.xml must match the
       file's exact case (Linux). Payment methods are Magento\Payment\Model\Method\Adapter
       virtual types in etc/di.xml.
   - path: tests/**
