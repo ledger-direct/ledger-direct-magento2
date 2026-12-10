@@ -9,6 +9,8 @@
 - With the core's 0.14.0, a delivered amount of zero counts as no payment
 - `bin/magento setup:di:compile` works in shops installed without dev packages. It stopped at the core's test kit
   (`Class "PHPUnit\Framework\TestCase" not found`) wherever PHPUnit was not installed
+- The ledger tables are no longer listed in `etc/db_schema_whitelist.json`: disabling the module and running
+  `setup:upgrade` keeps them and their rows. A schema patch drops the column `ctid` left by 1.1.1 and older
 
 ## 1.4.2
 

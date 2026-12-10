@@ -153,13 +153,26 @@ require its two dependencies at project level yourself
 QR-code library renders the payment page's code for browsers without JavaScript) and run the same
 three `bin/magento` commands.
 
-Installing creates two tables for ledger data (synced transactions and the destination-tag counter)
-and the order status *XRPL payment incomplete*. Updates run through `setup:upgrade` as usual.
+Installing creates four tables for ledger data, the synced transactions and the destination-tag
+counter of the XRP Ledger and of Xahau, and the order status *XRPL payment incomplete*. Updates run
+through `setup:upgrade` as usual.
 
-`bin/magento module:uninstall Hardcastle_LedgerDirect` keeps the module's tables. Adding
-`--remove-data` drops them, including the destination-tag counter — the only record of which tags
-were already issued. A reinstall then starts a fresh counter, and payments for orders that are still
-waiting can no longer be matched. Only remove the data once no LedgerDirect order is open.
+The tables and their rows stay when the module is disabled (`bin/magento module:disable
+Hardcastle_LedgerDirect`, then `setup:upgrade`), when it is uninstalled (`bin/magento module:uninstall
+Hardcastle_LedgerDirect`, also with `--remove-data`) and when it is installed again; nothing in the
+module drops them. The destination-tag counter is the only record of which tags were already issued.
+A shop that loses it starts a new counter at a random point and can give a new order a tag that an
+earlier order already has, and the payment of that earlier order would then count for the new one.
+Drop the tables by hand only when the module is gone for good and no LedgerDirect order is open.
+
+Up to 1.4.2 the module listed its tables in `etc/db_schema_whitelist.json`, and Magento drops a
+listed table when `setup:upgrade` runs while the module is installed but not enabled. On 1.4.2 or
+older, update the module before you disable it, and do not run `setup:upgrade` while it is disabled.
+After a reinstall, run the first `setup:upgrade` without `--keep-generated`: with that option, the
+first run drops the tables in the same way. If the module has to be
+disabled on such a version, `setup:upgrade --safe-mode=1` writes the dropped tables to
+`var/declarative_dumps_csv/`, and after `module:enable` the run `setup:upgrade --data-restore=1`
+writes the rows back; keep that folder until then.
 
 ## Configuration
 
