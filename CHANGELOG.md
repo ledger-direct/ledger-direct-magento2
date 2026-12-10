@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Needs `hardcastle/ledger-direct-core` 0.14.1. The payment status endpoint answers in the core's status schema 2:
+  `schema_version` is 2 and the answer has a key `refund`, which stays `null`. The five states are unchanged. With the
+  module under `app/code`, require the core at project level again (`composer require
+  hardcastle/ledger-direct-core:^0.14.1`)
+- With the core's 0.14.0, a delivered amount of zero counts as no payment
+
 ## 1.4.2
 
 - Payment page: the QR code of an expired amount is blurred, also the one the server draws (payment-ui 0.6.1)

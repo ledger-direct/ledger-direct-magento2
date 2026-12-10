@@ -119,11 +119,13 @@ class StatusTest extends TestCase
 
         $this->assertSame(200, $this->httpStatus);
         $this->assertSame(PaymentStatus::WAITING, $this->payload['state']);
-        $this->assertSame(1, $this->payload['schema_version']);
+        $this->assertSame(2, $this->payload['schema_version']);
         $this->assertSame('XRP', $this->payload['base_asset']);
         $this->assertSame(50.0, $this->payload['amount_requested']);
         $this->assertNull($this->payload['amount_paid']);
         $this->assertNull($this->payload['shortfall']);
+        $this->assertArrayHasKey('refund', $this->payload, 'schema 2 carries the refund hold');
+        $this->assertNull($this->payload['refund'], 'the module passes no refund hold');
         $this->assertGreaterThan(0, $this->payload['seconds_left']);
         $this->assertLessThanOrEqual(120, $this->payload['seconds_left']);
         $this->assertArrayNotHasKey('redirect', $this->payload);
@@ -194,6 +196,7 @@ class StatusTest extends TestCase
         $this->assertSame(PaymentStatus::SETTLED, $this->payload['state']);
         $this->assertSame(50.0, $this->payload['amount_paid']);
         $this->assertNull($this->payload['shortfall']);
+        $this->assertNull($this->payload['refund']);
         $this->assertSame('https://shop.test/sales/guest/view', $this->payload['redirect']);
     }
 
