@@ -18,16 +18,21 @@ use Magento\Framework\Stdlib\StringUtils;
  */
 trait TestDatabase
 {
-    private static ?Mysql $connection = null;
+    /** @var array<string, Mysql> by init statement */
+    private static array $connections = [];
 
     /**
      * Magento's MySQL adapter, built as the shop's DI builds it, without an installed shop
      *
+     * By default with four-byte UTF-8. `SET NAMES utf8` is what Magento 2.4.7 writes into
+     * env.php, and what a shop keeps that still has it there: three-byte UTF-8 only.
+     *
+     * @param string $initStatements
      * @return Mysql
      */
-    private static function connection(): Mysql
+    private static function connection(string $initStatements = 'SET NAMES utf8mb4'): Mysql
     {
-        if (self::$connection === null) {
+        if (!isset(self::$connections[$initStatements])) {
             $quote = new Quote();
             $renderers = [
                 'distinct' => new Select\DistinctRenderer(),
@@ -46,7 +51,7 @@ trait TestDatabase
                 $renderers[$part] = ['renderer' => $renderer, 'sort' => $sort += 100, 'part' => $part];
             }
 
-            self::$connection = new Mysql(
+            self::$connections[$initStatements] = new Mysql(
                 new StringUtils(),
                 new DateTime(),
                 new Quiet(),
@@ -56,7 +61,7 @@ trait TestDatabase
                     'dbname' => (string) getenv('LD_TEST_DB_NAME'),
                     'username' => (string) getenv('LD_TEST_DB_USER'),
                     'password' => (string) getenv('LD_TEST_DB_PASSWORD'),
-                    'initStatements' => 'SET NAMES utf8mb4',
+                    'initStatements' => $initStatements,
                 ],
                 new Json(),
                 // Builds DDL from declarative schema objects, which these tests do not use. A
@@ -65,6 +70,6 @@ trait TestDatabase
             );
         }
 
-        return self::$connection;
+        return self::$connections[$initStatements];
     }
 }

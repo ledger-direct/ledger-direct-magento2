@@ -11,6 +11,7 @@ use Hardcastle\LedgerDirect\Core\Xrpl\LedgerAmount;
 use Hardcastle\LedgerDirect\Core\Xrpl\RefundSchema;
 use Hardcastle\LedgerDirect\Port\MagentoRefundRepository;
 use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\DB\Adapter\Pdo\Mysql;
 use Magento\Framework\DB\Adapter\TableNotFoundException;
 
 /**
@@ -121,6 +122,42 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
     }
 
     /**
+     * Through a connection as Magento 2.4.7 opens it (`SET NAMES utf8`) a character outside the
+     * Basic Multilingual Plane is stored as `?`; such a value is refused instead, on insert and on
+     * update, and nothing is stored.
+     */
+    public function testACharacterOutsideTheBasicMultilingualPlaneIsRefusedAndNothingIsStored(): void
+    {
+        $connection = self::connection('SET NAMES utf8');
+        $repository = $this->repositoryOn($this->chain(), $connection);
+        $emoji = "Zo\u{1F600}";
+
+        $probe = array_replace($this->refundBy(9, 'admin')->toRow(), ['id' => 'probe', 'created_by' => $emoji]);
+        $connection->insert((string) end($this->tables), $probe);
+        $this->assertNotSame($emoji, $connection->fetchOne(
+            $connection->select()->from((string) end($this->tables), ['created_by'])->where('id = ?', 'probe')
+        ), 'the connection cannot carry it');
+
+        $byEmoji = $this->refundBy(1, $emoji);
+        try {
+            $repository->insert($byEmoji);
+            $this->fail('A character outside the Basic Multilingual Plane is refused.');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertNull($repository->find($byEmoji->id));
+        }
+
+        $stored = $this->refundBy(2, 'admin');
+        $this->assertTrue($repository->insert($stored));
+        $noteWithEmoji = $this->executed($stored, hash: 2)->booked(1_800_000_700, "Gutschrift \u{1F4B8}");
+        try {
+            $repository->update($noteWithEmoji, $stored->version);
+            $this->fail('A character outside the Basic Multilingual Plane is refused.');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertEquals($stored, $repository->find($stored->id));
+        }
+    }
+
+    /**
      * Only a duplicate means "already stored": any other database error reaches the caller.
      */
     public function testAnErrorOtherThanADuplicateIsNotTakenForOne(): void
@@ -195,9 +232,10 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
      * A repository on a fresh table of the chain, under a prefix of this test's own
      *
      * @param string $chain
+     * @param Mysql|null $connection the one it writes through; the four-byte one by default
      * @return MagentoRefundRepository
      */
-    private function repositoryOn(string $chain): MagentoRefundRepository
+    private function repositoryOn(string $chain, ?Mysql $connection = null): MagentoRefundRepository
     {
         $prefix = 'ld_test_' . bin2hex(random_bytes(4)) . '_';
         foreach (RefundSchema::mysql($prefix, chain: $chain) as $statement) {
@@ -207,7 +245,7 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
         $this->tables[] = $table;
 
         $resourceConnection = $this->createStub(ResourceConnection::class);
-        $resourceConnection->method('getConnection')->willReturn(self::connection());
+        $resourceConnection->method('getConnection')->willReturn($connection ?? self::connection());
         $resourceConnection->method('getTableName')->willReturnArgument(0);
 
         return new MagentoRefundRepository($resourceConnection, $chain, $table);

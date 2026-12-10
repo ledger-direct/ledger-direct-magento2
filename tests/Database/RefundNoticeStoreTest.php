@@ -6,6 +6,7 @@ namespace Hardcastle\LedgerDirect\Tests\Database;
 use Hardcastle\LedgerDirect\Model\Notice\RefundNoticeStore;
 use Hardcastle\LedgerDirect\Tests\Mock\Refunds;
 use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\DB\Adapter\Pdo\Mysql;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -99,7 +100,26 @@ class RefundNoticeStoreTest extends TestCase
         $this->assertSame(['XRPL, between'], array_column($store->unread(3, RefundNoticeStore::KIND_FINDING), 'text'));
     }
 
-    private function store(): RefundNoticeStore
+    /**
+     * Through a connection as Magento 2.4.7 opens it (`SET NAMES utf8`) an emoji would be stored as
+     * `?`: such a notice is refused and nothing is stored
+     */
+    public function testACharacterOutsideTheBasicMultilingualPlaneIsRefused(): void
+    {
+        $store = $this->store(self::connection('SET NAMES utf8'));
+
+        try {
+            $store->add(self::aRefund(1), RefundNoticeStore::KIND_DESTINATION, "By clerk \u{1F600}", 1_800_000_001);
+            $this->fail('A character outside the Basic Multilingual Plane is refused.');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertSame([], $store->unread(3, RefundNoticeStore::KIND_DESTINATION));
+        }
+
+        $store->add(self::aRefund(2), RefundNoticeStore::KIND_DESTINATION, 'By Zoë', 1_800_000_002);
+        $this->assertSame(['By Zoë'], array_column($store->unread(3, RefundNoticeStore::KIND_DESTINATION), 'text'));
+    }
+
+    private function store(?Mysql $connection = null): RefundNoticeStore
     {
         $prefix = 'ld_test_' . bin2hex(random_bytes(4)) . '_';
         $tables = [];
@@ -113,7 +133,7 @@ class RefundNoticeStoreTest extends TestCase
         }
 
         $resourceConnection = $this->createStub(ResourceConnection::class);
-        $resourceConnection->method('getConnection')->willReturn(self::connection());
+        $resourceConnection->method('getConnection')->willReturn($connection ?? self::connection());
         $resourceConnection->method('getTableName')->willReturnArgument(0);
 
         return new RefundNoticeStore($resourceConnection, $tables);
