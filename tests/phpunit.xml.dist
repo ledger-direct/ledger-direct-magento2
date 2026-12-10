@@ -11,6 +11,10 @@
         <testsuite name="LedgerDirect Integration Tests (skeleton)">
             <directory suffix="Test.php">Integration</directory>
         </testsuite>
+        <!-- Against a database of its own, named by LD_TEST_DB_*; skipped without one -->
+        <testsuite name="LedgerDirect Database Tests">
+            <directory suffix="Test.php">Database</directory>
+        </testsuite>
     </testsuites>
     <php>
         <ini name="error_reporting" value="-1"/>
