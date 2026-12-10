@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Creates two tables for refund records, `ledger_direct_xrpl_refund` and `ledger_direct_xahau_refund`; nothing uses
-  them yet
+- Creates two tables for refund records, `ledger_direct_xrpl_refund` and `ledger_direct_xahau_refund`, and two for
+  notices about them per chain (`…_refund_notice`, `…_refund_notice_read`)
 
 ## 1.5.0
 
