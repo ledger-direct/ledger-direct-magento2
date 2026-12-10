@@ -138,10 +138,10 @@ class RefundDbSchemaTest extends TestCase
     public function testTheRefundTablesAreNeitherDeclaredNorWhitelisted(): void
     {
         $xml = new SimpleXMLElement((string) file_get_contents(dirname(__DIR__, 2) . '/etc/db_schema.xml'));
-        $whitelist = json_decode(
-            (string) file_get_contents(dirname(__DIR__, 2) . '/etc/db_schema_whitelist.json'),
-            true
-        );
+        // No whitelist file is the same as an empty one (see DbSchemaTest).
+        $path = dirname(__DIR__, 2) . '/etc/db_schema_whitelist.json';
+        $whitelist = is_file($path) ? json_decode((string) file_get_contents($path), true) : [];
+        $this->assertIsArray($whitelist, 'the whitelist is a JSON object');
 
         foreach ([RefundSchema::TABLE, RefundSchema::TABLE_XAHAU] as $table) {
             $this->assertSame([], $xml->xpath('/schema/table[@name="' . $table . '"]'), "$table is not declared");
