@@ -163,6 +163,69 @@
         </arguments>
     </type>
 
+    <!--
+        Refunds, per chain: the refund table (Setup/Patch/Schema/CreateRefundTables creates it), the
+        reconciler that looks for a refund's payment on the chain's node, with the rate cache's store
+        so a look does not read the paying account's whole history each time, and a sync throttle
+        with the purpose "refund", so looking at a refund and the payment sync of the same account do
+        not hold each other back. RefundServices builds each chain's RefundService from these. There
+        is no preference for the refund port: every argument names its chain's table, and one that
+        does not fails instead of quietly using the XRP Ledger's.
+    -->
+    <type name="Hardcastle\LedgerDirect\Core\Xrpl\RefundReconciler">
+        <arguments>
+            <argument name="client" xsi:type="object">Hardcastle\LedgerDirect\Core\Xrpl\XrplClient</argument>
+            <argument name="refunds" xsi:type="object">Hardcastle\LedgerDirect\Port\MagentoRefundRepository</argument>
+            <argument name="logger" xsi:type="object">Psr\Log\LoggerInterface</argument>
+            <argument name="cache" xsi:type="object">Hardcastle\LedgerDirect\Model\Cache\RateCache</argument>
+            <argument name="chain" xsi:type="string">XRPL</argument>
+        </arguments>
+    </type>
+    <virtualType name="Hardcastle\LedgerDirect\Xrpl\RefundThrottle" type="Hardcastle\LedgerDirect\Core\Xrpl\SyncThrottle">
+        <arguments>
+            <argument name="chain" xsi:type="string">XRPL</argument>
+            <argument name="purpose" xsi:type="string">refund</argument>
+        </arguments>
+    </virtualType>
+    <virtualType name="Hardcastle\LedgerDirect\Xahau\RefundRepository" type="Hardcastle\LedgerDirect\Port\MagentoRefundRepository">
+        <arguments>
+            <argument name="chain" xsi:type="string">XAHAU</argument>
+        </arguments>
+    </virtualType>
+    <virtualType name="Hardcastle\LedgerDirect\Xahau\RefundReconciler" type="Hardcastle\LedgerDirect\Core\Xrpl\RefundReconciler">
+        <arguments>
+            <argument name="client" xsi:type="object">Hardcastle\LedgerDirect\Xahau\Client</argument>
+            <argument name="refunds" xsi:type="object">Hardcastle\LedgerDirect\Xahau\RefundRepository</argument>
+            <argument name="chain" xsi:type="string">XAHAU</argument>
+        </arguments>
+    </virtualType>
+    <virtualType name="Hardcastle\LedgerDirect\Xahau\RefundThrottle" type="Hardcastle\LedgerDirect\Core\Xrpl\SyncThrottle">
+        <arguments>
+            <argument name="chain" xsi:type="string">XAHAU</argument>
+            <argument name="purpose" xsi:type="string">refund</argument>
+        </arguments>
+    </virtualType>
+    <type name="Hardcastle\LedgerDirect\Model\RefundServices">
+        <arguments>
+            <argument name="transactionRepositories" xsi:type="array">
+                <item name="XRPL" xsi:type="object">Hardcastle\LedgerDirect\Port\MagentoXrplTransactionRepository</item>
+                <item name="XAHAU" xsi:type="object">Hardcastle\LedgerDirect\Xahau\TransactionRepository</item>
+            </argument>
+            <argument name="refundRepositories" xsi:type="array">
+                <item name="XRPL" xsi:type="object">Hardcastle\LedgerDirect\Port\MagentoRefundRepository</item>
+                <item name="XAHAU" xsi:type="object">Hardcastle\LedgerDirect\Xahau\RefundRepository</item>
+            </argument>
+            <argument name="reconcilers" xsi:type="array">
+                <item name="XRPL" xsi:type="object">Hardcastle\LedgerDirect\Core\Xrpl\RefundReconciler</item>
+                <item name="XAHAU" xsi:type="object">Hardcastle\LedgerDirect\Xahau\RefundReconciler</item>
+            </argument>
+            <argument name="throttles" xsi:type="array">
+                <item name="XRPL" xsi:type="object">Hardcastle\LedgerDirect\Xrpl\RefundThrottle</item>
+                <item name="XAHAU" xsi:type="object">Hardcastle\LedgerDirect\Xahau\RefundThrottle</item>
+            </argument>
+        </arguments>
+    </type>
+
     <!-- Payment method facades (Magento\Payment\Model\Method\Adapter) -->
     <virtualType name="Hardcastle\LedgerDirect\Model\PaymentMethod\XrpFacade" type="Magento\Payment\Model\Method\Adapter">
         <arguments>

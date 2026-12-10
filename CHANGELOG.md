@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Creates two tables for refund records, `ledger_direct_xrpl_refund` and `ledger_direct_xahau_refund`; nothing uses
+  them yet
+
 ## 1.5.0
 
 - Needs `hardcastle/ledger-direct-core` 0.14.1. The payment status endpoint answers in the core's status schema 2:

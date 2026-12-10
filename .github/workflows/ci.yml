@@ -227,6 +227,94 @@ jobs:
       - name: Run unit tests
         run: magento/vendor/bin/phpunit -c magento/app/code/Hardcastle/LedgerDirect/tests/phpunit.xml.dist
 
+  # tests/Database against MariaDB 11.4, the try stack's database: the core's contract for the refund
+  # tables, whose unique indexes only a real database holds, through Magento's own MySQL adapter. The
+  # unit job skips these tests; here LD_TEST_DB_HOST is set, so a database that cannot be reached fails.
+  database-tests:
+    name: Database tests (Magento ${{ matrix.magento-version }})
+    needs: changes
+    # Fail-safe: a failed "changes" job leaves the output empty and the job runs; without the
+    # !cancelled() it would be skipped, and a skipped job counts as passed.
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # As in unit-tests: the three releases bring PHPUnit 9.6, 10.5 and 12.
+        include:
+          - { magento-version: '~2.4.7.0', php: '8.3' }
+          - { magento-version: '~2.4.8.0', php: '8.4' }
+          - { magento-version: '~2.4.9.0', php: '8.5' }
+    services:
+      mariadb:
+        image: mariadb:11.4.13
+        env:
+          MARIADB_ROOT_PASSWORD: ld-test
+          MARIADB_DATABASE: ld_refund_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: module
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_mysql
+          tools: composer:v2
+
+      - name: Composer cache directory
+        id: cache-dir
+        run: echo "dir=$(composer config --global cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cache-dir.outputs.dir }}
+          key: composer-mirror-${{ matrix.magento-version }}-${{ hashFiles('module/composer.json') }}
+          restore-keys: |
+            composer-mirror-${{ matrix.magento-version }}-
+
+      - name: Create Magento ${{ matrix.magento-version }} project
+        run: >
+          composer create-project --repository-url=https://mirror.mage-os.org/
+          --no-install
+          magento/project-community-edition="${{ matrix.magento-version }}" magento
+
+      - name: Place module under app/code
+        run: |
+          mkdir -p magento/app/code/Hardcastle
+          cp -r module magento/app/code/Hardcastle/LedgerDirect
+
+      - name: composer install
+        working-directory: magento
+        run: |
+          for attempt in 1 2 3; do
+            composer install --no-interaction --prefer-dist --no-progress --no-blocking && exit 0
+            echo "::warning::composer install failed (attempt $attempt), retrying"
+            sleep 10
+          done
+          exit 1
+
+      - name: Require the module's dependencies at project level
+        working-directory: magento
+        run: composer require --no-interaction --no-blocking "hardcastle/ledger-direct-core:^0.14.1" "bacon/bacon-qr-code:^2.0 || ^3.0"
+
+      # --fail-on-skipped: without the database every case skips, and the job would pass.
+      - name: Run database tests
+        env:
+          LD_TEST_DB_HOST: 127.0.0.1:3306
+          LD_TEST_DB_NAME: ld_refund_test
+          LD_TEST_DB_USER: root
+          LD_TEST_DB_PASSWORD: ld-test
+        run: >
+          magento/vendor/bin/phpunit -c magento/app/code/Hardcastle/LedgerDirect/tests/phpunit.xml.dist
+          --testsuite "LedgerDirect Database Tests" --fail-on-skipped
+
   # The same tests against repo.magento.com itself, weekly and on demand, so a gap or a lag in the
   # mirror shows up. Needs the MAGENTO_COMPOSER_AUTH secret:
   #   {"http-basic":{"repo.magento.com":{"username":"<public key>","password":"<private key>"}}}
@@ -366,7 +454,7 @@ jobs:
   # The repo.magento.com cross-check is left out: it never runs on a pull request.
   passed:
     name: CI passed
-    needs: [changes, lint, coding-standard, unit-tests, pinned]
+    needs: [changes, lint, coding-standard, unit-tests, database-tests, pinned]
     if: always()
     runs-on: ubuntu-latest
     # Reads this run's job list, nothing else.

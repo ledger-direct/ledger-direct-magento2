@@ -9,6 +9,10 @@ Structure:
   real `hardcastle/ledger-direct-core` services and stub only the edges this module owns: HTTP
   (`tests/Mock/Http/StubHttpClient.php`), the transaction repository port and Magento's repositories.
 - tests/Mock/** – hand-written test doubles shared between tests
+- tests/Database/** – the core's refund repository contract against a real MySQL or MariaDB through
+  Magento's own adapter; each test creates and drops a table of its own. Skipped unless
+  `LD_TEST_DB_HOST`, `LD_TEST_DB_NAME`, `LD_TEST_DB_USER` and `LD_TEST_DB_PASSWORD` name an empty
+  database to use; run with `--testsuite "LedgerDirect Database Tests"`.
 - tests/Integration/** – smoke/integration tests that rely on Magento framework being present; tests will skip if not available
 
 Running tests
@@ -33,12 +37,14 @@ Notes
 
 ## CI
 
-`.github/workflows/ci.yml` runs three jobs on every push/PR:
+`.github/workflows/ci.yml` runs these jobs on every push/PR:
 - `lint` – `php -l` across all module sources.
 - `coding-standard` – `phpcs --standard=Magento2` via `magento/magento-coding-standard`, which is public on packagist.org and needs no credentials.
 - `unit-tests` – builds a real Magento 2.4.7 and 2.4.8 project (for real framework/interface classes to mock against) and runs this module's PHPUnit suite inside it. Magento Open Source comes from Mage-OS's public mirror (https://mirror.mage-os.org/), which needs no access keys, so pull requests from forks run the suite too. Composer's package cache is kept between runs.
 
-A fourth job, `unit-tests-adobe`, runs the same suite against `repo.magento.com` itself — weekly and on demand (`workflow_dispatch`), never on pull requests — so a gap in the mirror shows up. Only that job needs the `MAGENTO_COMPOSER_AUTH` repository secret with a free Magento Marketplace account's access keys, in the JSON form Composer expects:
+`database-tests` runs `tests/Database` on Magento 2.4.7, 2.4.8 and 2.4.9 against a MariaDB 11.4 service container.
+
+A further job, `unit-tests-adobe`, runs the same suite against `repo.magento.com` itself — weekly and on demand (`workflow_dispatch`), never on pull requests — so a gap in the mirror shows up. Only that job needs the `MAGENTO_COMPOSER_AUTH` repository secret with a free Magento Marketplace account's access keys, in the JSON form Composer expects:
 
 ```json
 {"http-basic":{"repo.magento.com":{"username":"<public key>","password":"<private key>"}}}

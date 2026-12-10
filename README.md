@@ -174,6 +174,10 @@ disabled on such a version, `setup:upgrade --safe-mode=1` writes the dropped tab
 `var/declarative_dumps_csv/`, and after `module:enable` the run `setup:upgrade --data-restore=1`
 writes the rows back; keep that folder until then.
 
+Installing also creates two tables for refund records, `ledger_direct_xrpl_refund` and
+`ledger_direct_xahau_refund`, not used yet. Disabling, uninstalling (also with `--remove-data`) and
+reinstalling the module leave them and their rows in place.
+
 ## Configuration
 
 Stores → Configuration → Sales → Payment Methods → Ledger Direct / XRPL:
