@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Hardcastle\LedgerDirect\Tests\Unit\Controller\Adminhtml\Notice;
 
 use Hardcastle\LedgerDirect\Controller\Adminhtml\Notice\Read;
+use Hardcastle\LedgerDirect\Model\Notice\RefundNoticeBanner;
 use Hardcastle\LedgerDirect\Model\Notice\RefundNoticeStore;
 use Magento\Backend\App\Action\Context;
 use Magento\Backend\Model\Auth;
@@ -19,12 +20,12 @@ use Psr\Log\NullLogger;
 use RuntimeException;
 
 /**
- * "Mark as read" marks the notices of one kind read for the user who sends it, and only with the
- * right for that kind
+ * "Mark as read" marks the notices of one kind the banner showed read for the user who sends it,
+ * and only with the right for that kind
  */
 class ReadTest extends TestCase
 {
-    /** @var array<int, array{0: string, 1: int, 2: string, 3: int}> */
+    /** @var array<int, array{0: string, 1: int, 2: string, 3: int[]}> */
     private array $marked = [];
 
     /** @var string[] */
@@ -40,42 +41,59 @@ class ReadTest extends TestCase
         $this->assertInstanceOf(HttpPostActionInterface::class, $this->controller([]));
     }
 
-    public function testItMarksEachChainUpToTheNoticeShownForTheUserWhoSendsIt(): void
+    public function testItMarksTheNoticesTheBannerShowedForTheUserWhoSendsIt(): void
     {
-        $result = $this->controller(['kind' => 'destination', 'through' => ['XRPL' => '7', 'XAHAU' => '6']])->execute();
+        $result = $this->controller(['kind' => 'destination', 'ids' => ['XRPL' => '7,5,2', 'XAHAU' => '6']])->execute();
 
         $this->assertInstanceOf(Redirect::class, $result);
-        $this->assertSame([['XRPL', 3, 'destination', 7], ['XAHAU', 3, 'destination', 6]], $this->marked);
+        $this->assertSame([['XRPL', 3, 'destination', [7, 5, 2]], ['XAHAU', 3, 'destination', [6]]], $this->marked);
     }
 
     public function testWithoutTheRightForTheKindNothingIsMarked(): void
     {
         $this->rights = ['Magento_Sales::actions_view'];
 
-        $this->controller(['kind' => 'destination', 'through' => ['XRPL' => '7']])->execute();
+        $this->controller(['kind' => 'destination', 'ids' => ['XRPL' => '7']])->execute();
 
         $this->assertSame([], $this->marked);
     }
 
-    public function testWhatIsNotAKindOrAnIdIsIgnored(): void
+    public function testWhatIsNotAKindOrAListOfIdsIsIgnored(): void
     {
-        $this->controller(['kind' => 'other', 'through' => ['XRPL' => '7']])->execute();
-        $this->controller(['kind' => ['destination'], 'through' => ['XRPL' => '7']])->execute();
-        $this->controller(['kind' => 'destination', 'through' => '7'])->execute();
+        $this->controller(['kind' => 'other', 'ids' => ['XRPL' => '7']])->execute();
+        $this->controller(['kind' => ['destination'], 'ids' => ['XRPL' => '7']])->execute();
+        $this->controller(['kind' => 'destination', 'ids' => '7'])->execute();
+        $this->controller(['kind' => 'destination', 'through' => ['XRPL' => '7']])->execute();
         $this->controller([
             'kind' => 'destination',
-            'through' => ['XRPL' => "7\n", 'XAHAU' => '0', 'STELLAR' => '5'],
+            'ids' => ['XRPL' => "7\n", 'XAHAU' => '0', 'STELLAR' => '5'],
         ])->execute();
-        $this->controller(['kind' => 'destination', 'through' => ['XRPL' => ['7'], 'XAHAU' => '-1']])->execute();
+        $this->controller(['kind' => 'destination', 'ids' => ['XRPL' => ['7'], 'XAHAU' => '-1']])->execute();
+        $this->controller(['kind' => 'destination', 'ids' => ['XRPL' => '7,,5', 'XAHAU' => '6,']])->execute();
+        $this->controller(['kind' => 'destination', 'ids' => ['XRPL' => '7, 5', 'XAHAU' => '6;5']])->execute();
 
         $this->assertSame([], $this->marked);
+    }
+
+    /**
+     * More ids than the banner shows is no list it wrote; the other chain still counts
+     */
+    public function testALongerListThanTheBannerShowsIsIgnored(): void
+    {
+        $shown = RefundNoticeBanner::SHOWN;
+        $this->controller(['kind' => 'destination', 'ids' => [
+            'XRPL' => implode(',', range(1, $shown + 1)),
+            'XAHAU' => implode(',', range(1, $shown)),
+        ]])->execute();
+
+        $this->assertSame([['XAHAU', 3, 'destination', range(1, $shown)]], $this->marked);
     }
 
     public function testAFailureIsShownNotThrown(): void
     {
         $this->storeFails = true;
 
-        $result = $this->controller(['kind' => 'destination', 'through' => ['XRPL' => '7']])->execute();
+        $result = $this->controller(['kind' => 'destination', 'ids' => ['XRPL' => '7']])->execute();
 
         $this->assertInstanceOf(Redirect::class, $result);
         $this->assertCount(1, $this->errors);
@@ -126,11 +144,11 @@ class ReadTest extends TestCase
 
         $store = $this->createStub(RefundNoticeStore::class);
         $store->method('markRead')->willReturnCallback(
-            function (string $chain, int $userId, string $kind, int $throughId): int {
+            function (string $chain, int $userId, string $kind, array $ids): int {
                 if ($this->storeFails) {
                     throw new RuntimeException('Base table or view not found');
                 }
-                $this->marked[] = [$chain, $userId, $kind, $throughId];
+                $this->marked[] = [$chain, $userId, $kind, $ids];
 
                 return 1;
             }

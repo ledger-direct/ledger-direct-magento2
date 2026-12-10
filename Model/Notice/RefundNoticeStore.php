@@ -199,19 +199,37 @@ class RefundNoticeStore
     }
 
     /**
-     * Marks every notice of a kind up to and including $throughId read for a user
+     * Marks the given notices of a kind read for a user: those the banner showed them
      *
-     * Up to an id, not "all": a notice that arrives after the user looked stays unread.
+     * Those ids only, never "up to an id": an id is taken when a notice is inserted, not when it is
+     * committed, so a notice with a lower id may arrive after the user looked, and it stays
+     * unread. An id that is not a notice of this chain and kind, or that the user has marked read
+     * already, is passed over.
      *
      * @param string $chain
      * @param int $userId
      * @param string $kind
-     * @param int $throughId
+     * @param int[] $ids at most MAX_UNREAD
      * @param int $now Unix time
      * @return int the notices marked read now
+     * @throws InvalidArgumentException for more than MAX_UNREAD ids
      */
-    public function markRead(string $chain, int $userId, string $kind, int $throughId, int $now): int
+    public function markRead(string $chain, int $userId, string $kind, array $ids, int $now): int
     {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $ids),
+            static fn (int $id): bool => $id > 0
+        )));
+        if (count($ids) > self::MAX_UNREAD) {
+            throw new InvalidArgumentException(sprintf(
+                'At most %d refund notices are marked read at once.',
+                self::MAX_UNREAD
+            ));
+        }
+        if ($ids === []) {
+            return 0;
+        }
+
         $connection = $this->connection();
         $notice = $this->noticeTable($chain);
 
@@ -228,7 +246,7 @@ class RefundNoticeStore
             )
             ->where('r.notice_id IS NULL')
             ->where('n.kind = ?', $kind)
-            ->where('n.id <= ?', $throughId);
+            ->where('n.id IN (?)', $ids);
 
         // IGNORE: a second request of the same user may have marked a notice in between.
         return $connection->query($connection->insertFromSelect(

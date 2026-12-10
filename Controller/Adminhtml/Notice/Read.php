@@ -3,6 +3,7 @@
 namespace Hardcastle\LedgerDirect\Controller\Adminhtml\Notice;
 
 use Hardcastle\LedgerDirect\Core\ChainCatalog;
+use Hardcastle\LedgerDirect\Model\Notice\RefundNoticeBanner;
 use Hardcastle\LedgerDirect\Model\Notice\RefundNoticeStore;
 use Magento\Backend\App\Action;
 use Magento\Backend\App\Action\Context;
@@ -13,12 +14,14 @@ use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
- * Marks the refund notices of one kind read for the admin user who sends it, up to the newest
- * notice of each chain the banner counted for them (RefundNoticeBanner's button)
+ * Marks the refund notices of one kind read for the admin user who sends it: the ones the banner
+ * showed them, by id per chain (RefundNoticeBanner's button)
  *
  * POST with the form key only; Magento refuses anything else before this runs. Read is per user:
  * nobody marks a notice read for anybody else (RefundNoticeStore). A user without the right for a
- * kind cannot mark its notices read, as they never saw them.
+ * kind cannot mark its notices read, as they never saw them. The form is trusted no further: a
+ * list that is not ids, or longer than the banner shows, is passed over, and of the ids only the
+ * user's unread notices of that kind and chain are marked (RefundNoticeStore::markRead()).
  */
 class Read extends Action implements HttpPostActionInterface
 {
@@ -54,10 +57,10 @@ class Read extends Action implements HttpPostActionInterface
         $redirect->setRefererOrBaseUrl();
 
         $kind = $this->getRequest()->getParam('kind');
-        $through = $this->getRequest()->getParam('through');
+        $shown = $this->getRequest()->getParam('ids');
         $userId = (int) $this->_auth->getUser()?->getId();
 
-        if (!is_string($kind) || !isset(RefundNoticeStore::RESOURCES[$kind]) || !is_array($through) || $userId <= 0
+        if (!is_string($kind) || !isset(RefundNoticeStore::RESOURCES[$kind]) || !is_array($shown) || $userId <= 0
             || !$this->_authorization->isAllowed(RefundNoticeStore::RESOURCES[$kind])
         ) {
             return $redirect;
@@ -65,9 +68,9 @@ class Read extends Action implements HttpPostActionInterface
 
         try {
             foreach ([ChainCatalog::XRPL, ChainCatalog::XAHAU] as $chain) {
-                $id = $through[$chain] ?? null;
-                if (is_string($id) && preg_match('/^[1-9]\d{0,9}\z/', $id) === 1) {
-                    $this->notices->markRead($chain, $userId, $kind, (int) $id, time());
+                $ids = $this->ids($shown[$chain] ?? null);
+                if ($ids !== []) {
+                    $this->notices->markRead($chain, $userId, $kind, $ids, time());
                 }
             }
         } catch (Throwable $error) {
@@ -79,6 +82,22 @@ class Read extends Action implements HttpPostActionInterface
         }
 
         return $redirect;
+    }
+
+    /**
+     * The ids of one chain as the banner writes them ("17,15,12"), or none
+     *
+     * @param mixed $list
+     * @return int[]
+     */
+    private function ids(mixed $list): array
+    {
+        if (!is_string($list) || preg_match('/^[1-9]\d{0,9}(?:,[1-9]\d{0,9})*\z/', $list) !== 1) {
+            return [];
+        }
+        $ids = array_map('intval', explode(',', $list));
+
+        return count($ids) > RefundNoticeBanner::SHOWN ? [] : $ids;
     }
 
     /**

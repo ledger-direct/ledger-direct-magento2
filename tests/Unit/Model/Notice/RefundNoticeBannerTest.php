@@ -137,15 +137,15 @@ class RefundNoticeBannerTest extends TestCase
             . '<form method="post" action="https://shop.test/admin/ledgerdirect/notice/read/key/k/">'
             . '<input type="hidden" name="form_key" value="fk">'
             . '<input type="hidden" name="kind" value="finding">'
-            . '<input type="hidden" name="through&#x5B;XRPL&#x5D;" value="4">'
+            . '<input type="hidden" name="ids&#x5B;XRPL&#x5D;" value="4">'
             . '<button type="submit" class="action-secondary">Mark as read</button></form></div></div>',
             $this->banner()->html()
         );
     }
 
     /**
-     * The newest five as written, escaped once, then a count; the button marks read up to the
-     * newest notice of each chain it counted
+     * The newest five as written, escaped once, then a count; the button marks read the five it
+     * shows, by id per chain, not the ones it only counts
      */
     public function testTheNewestFiveAreShownAndTheButtonMarksWhatItCounts(): void
     {
@@ -169,8 +169,8 @@ class RefundNoticeBannerTest extends TestCase
         );
         $this->assertStringContainsString('Notice 3 by clerk&lt;a &amp; &quot;co&quot;.<br>And 2 more.<form', $html);
         $this->assertStringNotContainsString('Notice 2 by', $html);
-        $this->assertStringContainsString('name="through&#x5B;XRPL&#x5D;" value="17"', $html);
-        $this->assertStringContainsString('name="through&#x5B;XAHAU&#x5D;" value="16"', $html);
+        $this->assertStringContainsString('name="ids&#x5B;XRPL&#x5D;" value="17,15,13"', $html);
+        $this->assertStringContainsString('name="ids&#x5B;XAHAU&#x5D;" value="16,14"', $html);
     }
 
     public function testPastWhatAChainReadsTheCountIsNotExact(): void
@@ -184,6 +184,11 @@ class RefundNoticeBannerTest extends TestCase
         $html = $this->banner()->html();
 
         $this->assertStringContainsString('F196.<br>And many more.<form', $html);
+        $this->assertStringContainsString(
+            'name="ids&#x5B;XRPL&#x5D;" value="200,199,198,197,196"',
+            $html,
+            'the button marks the five shown, not the ones counted'
+        );
     }
 
     public function testATableThatCannotBeReadShowsNothingAndSaysSo(): void

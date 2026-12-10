@@ -9,6 +9,8 @@ use Hardcastle\LedgerDirect\Core\Testing\RecordingLogger;
 use Hardcastle\LedgerDirect\Model\Notice\RefundNoticeStore;
 use Hardcastle\LedgerDirect\Service\RefundNotifier;
 use Hardcastle\LedgerDirect\Tests\Mock\Refunds;
+use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\DB\Adapter\Pdo\Mysql;
 use Magento\Framework\Escaper;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Sales\Api\Data\OrderInterface;
@@ -42,6 +44,9 @@ class RefundNotifierTest extends TestCase
     private ?RuntimeException $historyFails = null;
 
     private bool $orderGone = false;
+
+    /** Whether notices go through RefundNoticeStore::add() itself, onto a recording connection */
+    private bool $realStore = false;
 
     protected function setUp(): void
     {
@@ -97,6 +102,29 @@ class RefundNotifierTest extends TestCase
         $this->assertStringEndsWith('without a destination tag. It is not paid yet.', $this->comments[0]['comment']);
     }
 
+    /**
+     * The notice table refuses what is not UTF-8 of the Basic Multilingual Plane; the notice is
+     * written all the same, with U+FFFD in its place, and the comment carries the same text
+     */
+    public function testANameTheNoticeTableCannotHoldIsReplacedNotLost(): void
+    {
+        $this->realStore = true;
+
+        $this->notifier()->destinationEntered(
+            self::aRefund(origin: RefundDestination::ORIGIN_STATED, createdBy: "clerk \u{1F600} J\xC3")
+        );
+
+        $this->assertCount(1, $this->notices);
+        $text = $this->notices[0][3];
+        $this->assertStringStartsWith("LedgerDirect: clerk \u{FFFD} J\u{FFFD} created a refund of order 000000042", $text);
+        $this->assertSame(1, preg_match('/^[\x{0}-\x{FFFF}]*\z/u', $text));
+        $this->assertSame($text, $this->comments[0]['comment']);
+        $this->assertSame([], array_filter(
+            array_column($this->logger->records(), 'message'),
+            static fn (string $message): bool => str_contains($message, 'could not be written')
+        ));
+    }
+
     public function testAFindingIsToldAsAFinding(): void
     {
         $this->notifier()->finding(self::aRefund(), self::aFinding(RefundFinding::AMOUNT_MISMATCH));
@@ -148,15 +176,19 @@ class RefundNotifierTest extends TestCase
 
     private function notifier(): RefundNotifier
     {
-        $store = $this->createStub(RefundNoticeStore::class);
-        $store->method('add')->willReturnCallback(function ($refund, string $kind, string $text): int {
-            if ($this->storeFails !== null) {
-                throw $this->storeFails;
-            }
-            $this->notices[] = [$refund->id, $refund->chain, $kind, $text];
+        if ($this->realStore) {
+            $store = $this->recordingStore();
+        } else {
+            $store = $this->createStub(RefundNoticeStore::class);
+            $store->method('add')->willReturnCallback(function ($refund, string $kind, string $text): int {
+                if ($this->storeFails !== null) {
+                    throw $this->storeFails;
+                }
+                $this->notices[] = [$refund->id, $refund->chain, $kind, $text];
 
-            return count($this->notices);
-        });
+                return count($this->notices);
+            });
+        }
 
         $order = $this->createStub(OrderInterface::class);
         $order->method('getEntityId')->willReturn(42);
@@ -184,6 +216,26 @@ class RefundNotifierTest extends TestCase
         });
 
         return new RefundNotifier($store, $orders, $history, $factory, new Escaper(), $this->logger);
+    }
+
+    /**
+     * The store itself, with its checks, on a connection that records the rows it is given
+     */
+    private function recordingStore(): RefundNoticeStore
+    {
+        $connection = $this->createStub(Mysql::class);
+        $connection->method('insert')->willReturnCallback(function (string $table, array $row): int {
+            $chain = str_contains($table, 'xahau') ? 'XAHAU' : 'XRPL';
+            $this->notices[] = [$row['refund_id'], $chain, $row['kind'], $row['text']];
+
+            return 1;
+        });
+        $connection->method('lastInsertId')->willReturnCallback(fn (): string => (string) count($this->notices));
+        $resourceConnection = $this->createStub(ResourceConnection::class);
+        $resourceConnection->method('getConnection')->willReturn($connection);
+        $resourceConnection->method('getTableName')->willReturnArgument(0);
+
+        return new RefundNoticeStore($resourceConnection);
     }
 
     /**

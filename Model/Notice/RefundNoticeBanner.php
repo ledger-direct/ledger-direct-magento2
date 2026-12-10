@@ -15,7 +15,7 @@ use Throwable;
  * every admin page (Block\Adminhtml\RefundNotices)
  *
  * One box per kind, each only with the right for that kind (RefundNoticeStore::RESOURCES): how
- * many there are, the newest few as written, and a button that marks them read for this user.
+ * many there are, the newest few as written, and a button that marks those few read for this user.
  * A user who has the right for no kind costs no query; one who has it costs one per kind.
  *
  * The module renders this itself rather than as one of Magento's system messages: those show
@@ -28,9 +28,9 @@ use Throwable;
 class RefundNoticeBanner
 {
     /**
-     * Notices written out per kind; the rest are counted
+     * Notices written out per kind, and marked read by its button; the rest are counted
      */
-    private const SHOWN = 5;
+    public const SHOWN = 5;
 
     /**
      * The kinds in the order shown, with the look of their box
@@ -142,8 +142,9 @@ class RefundNoticeBanner
     private function box(string $kind, array $unread): string
     {
         $count = count($unread);
+        $shown = array_slice($unread, 0, self::SHOWN);
         $lines = [$this->escape($this->heading($kind, $count))];
-        foreach (array_slice($unread, 0, self::SHOWN) as $notice) {
+        foreach ($shown as $notice) {
             $lines[] = $this->escape($notice['text']);
         }
         if ($count > self::SHOWN) {
@@ -154,7 +155,7 @@ class RefundNoticeBanner
                 : __('And %1 more.', $count - self::SHOWN)));
         }
 
-        return implode('<br>', $lines) . $this->markReadForm($kind, $unread);
+        return implode('<br>', $lines) . $this->markReadForm($kind, $shown);
     }
 
     /**
@@ -178,23 +179,25 @@ class RefundNoticeBanner
     }
 
     /**
-     * A button that marks what the box counts read for this user (Controller\Adminhtml\Notice\Read)
+     * A button that marks what the box shows read for this user (Controller\Adminhtml\Notice\Read)
      *
-     * Up to the newest notice of each chain it read: one that arrives later stays unread.
+     * The ids of the notices shown, per chain, and nothing else: the ones only counted stay unread
+     * and move up into the box, and so does one that arrives later, also one whose id is lower
+     * because it was committed after the page was drawn.
      *
      * @param string $kind
-     * @param array $unread RefundNoticeStore::unread()
+     * @param array $shown the notices the box writes out
      * @return string HTML
      */
-    private function markReadForm(string $kind, array $unread): string
+    private function markReadForm(string $kind, array $shown): string
     {
         $fields = [
             'form_key' => $this->formKey->getFormKey(),
             'kind' => $kind,
         ];
-        foreach ($unread as $notice) {
-            $name = 'through[' . $notice['chain'] . ']';
-            $fields[$name] = (string) max((int) ($fields[$name] ?? 0), $notice['id']);
+        foreach ($shown as $notice) {
+            $name = 'ids[' . $notice['chain'] . ']';
+            $fields[$name] = isset($fields[$name]) ? $fields[$name] . ',' . $notice['id'] : (string) $notice['id'];
         }
 
         $html = '<form method="post" action="'
