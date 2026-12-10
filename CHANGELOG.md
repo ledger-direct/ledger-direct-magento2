@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Creates two tables for refund records, `ledger_direct_xrpl_refund` and `ledger_direct_xahau_refund`; nothing uses
-  them yet
+- Creates two tables for refund records, `ledger_direct_xrpl_refund` and `ledger_direct_xahau_refund`, and two for
+  notices about them per chain (`…_refund_notice`, `…_refund_notice_read`)
 - Try shop (`dev/try`): its wallet tool installs again while every Guzzle release outside the week-long cooldown
   has a security advisory; advisories no longer stop the image build, `composer audit` lists them
 
