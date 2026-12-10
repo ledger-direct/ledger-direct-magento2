@@ -1,0 +1,17 @@
+LedgerDirect for Magento 2 — release notes 1.5.0
+
+Changes since 1.4.2:
+
+- The ledger tables (synced transactions and destination-tag counters) stay when the module is
+  disabled. Up to 1.4.2, running setup:upgrade while the module was disabled dropped them
+- bin/magento setup:di:compile works in shops installed without dev packages. It stopped with
+  Class "PHPUnit\Framework\TestCase" not found
+- The payment status endpoint answers in the core's status schema 2: schema_version is 2 and the
+  answer has a key refund, which stays null. The five states are unchanged
+- A delivered amount of zero counts as no payment
+
+Before you update from 1.4.2 or older, do not disable the module and run setup:upgrade.
+
+Requires hardcastle/ledger-direct-core 0.14.1. Run bin/magento setup:upgrade after the update. With
+the module under app/code, require the core at project level again:
+composer require hardcastle/ledger-direct-core:^0.14.1
