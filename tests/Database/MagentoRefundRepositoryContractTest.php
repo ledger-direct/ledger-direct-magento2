@@ -142,19 +142,43 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
     }
 
     /**
-     * A refund of this chain by a named creator, optionally with a fiat amount or for another order
+     * Two paying accounts that differ only in case are two accounts: the scheduled task looks
+     * after the refunds of each.
+     */
+    public function testWatchedAccountsKeepAccountsThatDifferOnlyInCase(): void
+    {
+        $repository = $this->repository();
+        $otherCase = strtolower(self::MERCHANT) === self::MERCHANT
+            ? strtoupper(self::MERCHANT)
+            : strtolower(self::MERCHANT);
+        $this->assertTrue($repository->insert($this->refundBy(1, 'admin')));
+        $this->assertTrue($repository->insert($this->refundBy(2, 'admin', payingAccount: $otherCase)));
+
+        $accounts = $repository->watchedAccounts('testnet', 0);
+
+        $this->assertCount(2, $accounts);
+        $this->assertContains(self::MERCHANT, $accounts);
+        $this->assertContains($otherCase, $accounts);
+        $this->assertSame([], $repository->watchedAccounts('TESTNET', 0));
+    }
+
+    /**
+     * A refund of this chain by a named creator, optionally with a fiat amount, for another order
+     * or from another paying account
      *
      * @param int $number
      * @param string $createdBy
      * @param string|null $fiatAmount
      * @param string $platformReference
+     * @param string $payingAccount
      * @return Refund
      */
     private function refundBy(
         int $number,
         string $createdBy,
         ?string $fiatAmount = null,
-        string $platformReference = '42'
+        string $platformReference = '42',
+        string $payingAccount = self::MERCHANT
     ): Refund {
         return Refund::request(
             id: str_pad(dechex($number), 32, '0', STR_PAD_LEFT),
@@ -164,7 +188,7 @@ class MagentoRefundRepositoryContractTest extends RefundRepositoryContractTestCa
             platformReference: $platformReference,
             sourceHash: self::hash('source', $number),
             serial: 1,
-            payingAccount: self::MERCHANT,
+            payingAccount: $payingAccount,
             destination: new RefundDestination(self::CUSTOMER, $number, RefundDestination::ORIGIN_SENDER),
             amount: LedgerAmount::native((string) $number),
             reference: self::hash('reference', $number),

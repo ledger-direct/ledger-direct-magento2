@@ -10,6 +10,7 @@ use InvalidArgumentException;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\DB\Adapter\AdapterInterface;
 use Magento\Framework\DB\Adapter\DuplicateException;
+use Magento\Framework\DB\Sql\Expression;
 
 /**
  * Platform side of the core's {@see RefundRepositoryInterface}, on Magento's default DB
@@ -183,14 +184,19 @@ class MagentoRefundRepository implements RefundRepositoryInterface
 
     /**
      * @inheritdoc
+     *
+     * Distinct byte for byte, like every lookup ({@see select()}): under the table's collation two
+     * accounts that differ only in case would collapse into one, and the refunds of the other
+     * would never be looked after.
      */
     public function watchedAccounts(string $network, int $closedSince): array
     {
         $connection = $this->getConnection();
         $select = $connection->select()
             ->distinct()
-            ->from($this->getTableName(), ['paying_account'])
+            ->from($this->getTableName(), ['paying_account' => new Expression('BINARY paying_account')])
             ->where('network = ?', $network)
+            ->where('BINARY network = ?', $network)
             ->where($this->watched($closedSince))
             ->order('paying_account ASC');
 
