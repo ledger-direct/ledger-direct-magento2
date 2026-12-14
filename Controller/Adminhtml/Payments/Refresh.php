@@ -4,6 +4,7 @@ namespace Hardcastle\LedgerDirect\Controller\Adminhtml\Payments;
 
 use Hardcastle\LedgerDirect\Block\Adminhtml\Order\View\Tab\ReceivedPayments;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
+use Hardcastle\LedgerDirect\Core\Refund\Refund;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\RefundFacade;
 use Magento\Backend\App\Action;
@@ -17,12 +18,16 @@ use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
- * "Refresh" in the order's LedgerDirect tab: a throttled sync of the order's receiving account,
- * then back to the tab with a message that says how it went (LD-0054)
+ * "Refresh" in the order's LedgerDirect tab: a throttled sync of the order's receiving account and
+ * a look at each of the order's open refunds, then back to the tab with messages that say how it
+ * went (LD-0054)
  *
  * POST with the form key only; Magento refuses anything else before this runs. Whoever may view
  * orders may refresh: the sync fetches what the ledger has, and a payment it stores settles a
- * waiting order with the next run of the scheduled task, as it would without the button.
+ * waiting order with the next run of the scheduled task, as it would without the button. A refund
+ * stays open until a look finds its payment, so without the looks a refund the merchant has paid
+ * would still offer its request to sign; reading a refund may include a look (LD-0092), and what a
+ * look finds goes the way of every look (RefundFacade::took()).
  */
 class Refresh extends Action implements HttpPostActionInterface
 {
@@ -98,6 +103,7 @@ class Refresh extends Action implements HttpPostActionInterface
             $this->messageManager->addErrorMessage(__('Payments on %1 cannot be paid back here.', $intent->chain));
         } else {
             $this->tell($this->sync($intent));
+            $this->tellLooks($this->lookAtOpenRefunds($intent));
         }
 
         return $redirect;
@@ -145,6 +151,122 @@ class Refresh extends Action implements HttpPostActionInterface
     }
 
     /**
+     * A look at each refund of the order that awaits its payment
+     *
+     * A look that fails is logged and counted, and the others still run. The answer counts the
+     * refunds found paid and the looks that read the ledger, were throttled or failed.
+     *
+     * @param PaymentIntent $intent
+     * @return array|null `{found, read, throttled, failed}`; null without an open refund
+     */
+    private function lookAtOpenRefunds(PaymentIntent $intent): ?array
+    {
+        $ids = $this->openRefunds($intent);
+        if ($ids === []) {
+            return null;
+        }
+
+        $looks = ['found' => 0, 'read' => 0, 'throttled' => 0, 'failed' => 0];
+        foreach ($ids as $id) {
+            try {
+                $refund = $this->refunds->find($id);
+                if ($refund === null) {
+                    continue;
+                }
+                [$after, $sync] = $this->refunds->look($refund);
+            } catch (Throwable $error) {
+                $this->logger->error('LedgerDirect: an open refund could not be looked for on the ledger', [
+                    'refund' => $id,
+                    'chain' => $intent->chain,
+                    'exception' => $error->getMessage(),
+                ]);
+                $looks['failed']++;
+                continue;
+            }
+
+            if ($after->isExecuted()) {
+                $looks['found']++;
+            }
+            $looks[match ($sync) {
+                OrderPaymentService::SYNC_DONE => 'read',
+                OrderPaymentService::SYNC_THROTTLED => 'throttled',
+                default => 'failed',
+            }]++;
+        }
+
+        return $looks;
+    }
+
+    /**
+     * The ids of the order's refunds that await their payment, as the local tables have them
+     *
+     * @param PaymentIntent $intent
+     * @return string[]
+     */
+    private function openRefunds(PaymentIntent $intent): array
+    {
+        try {
+            $payments = $this->refunds->payments($intent)['payments'] ?? [];
+        } catch (Throwable $error) {
+            $this->logger->error('LedgerDirect: the refunds of an order could not be read for a look', [
+                'chain' => $intent->chain,
+                'exception' => $error->getMessage(),
+            ]);
+
+            return [];
+        }
+
+        $ids = [];
+        foreach ($payments as $payment) {
+            foreach ($payment['refunds']['requests'] ?? [] as $request) {
+                if ($request['refund']['status'] === Refund::STATUS_AWAITING_EXECUTION) {
+                    $ids[] = (string) $request['refund']['id'];
+                }
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * The message for what the looks found
+     *
+     * Refunds now paid, a look that failed, nothing new, or nothing asked because the paying
+     * account was asked moments ago.
+     *
+     * @param array|null $looks as lookAtOpenRefunds() counts them
+     * @return void
+     */
+    private function tellLooks(?array $looks): void
+    {
+        if ($looks === null) {
+            return;
+        }
+
+        if ($looks['found'] > 0) {
+            $this->messageManager->addSuccessMessage(__(
+                'Refunds of this order found paid on the ledger: %1. They no longer offer a payment request.',
+                $looks['found']
+            ));
+        }
+
+        if ($looks['failed'] > 0) {
+            $this->messageManager->addWarningMessage(__(
+                'The open refunds could not all be looked for on the ledger. '
+                . 'A refund paid already may still offer its payment request.'
+            ));
+        } elseif ($looks['found'] === 0 && $looks['read'] > 0) {
+            $this->messageManager->addNoticeMessage(
+                __('No open refund of this order has been paid on the ledger yet.')
+            );
+        } elseif ($looks['found'] === 0) {
+            $this->messageManager->addNoticeMessage(
+                __('The open refunds were looked for moments ago. Try again in a moment.')
+            );
+        }
+    }
+
+    /**
      * The message for how the sync went: synced, throttled or failed
      *
      * @param string $sync
@@ -156,7 +278,7 @@ class Refresh extends Action implements HttpPostActionInterface
             $this->messageManager->addSuccessMessage(__('The receiving account was read from the ledger.'));
         } elseif ($sync === OrderPaymentService::SYNC_THROTTLED) {
             $this->messageManager->addNoticeMessage(
-                __('The receiving account was read from the ledger moments ago. The list shows what was found then.')
+                __('The receiving account was asked moments ago. Try again in a moment.')
             );
         } else {
             $this->messageManager->addWarningMessage(
