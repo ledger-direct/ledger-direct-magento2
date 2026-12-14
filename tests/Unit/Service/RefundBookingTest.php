@@ -71,6 +71,12 @@ class RefundBookingTest extends TestCase
     /** @var string[] what the booking did, in order */
     private array $calls = [];
 
+    /** @var array<string, mixed> what the history comment was told besides its text */
+    private array $historyFlags = [];
+
+    /** @var int[] how many refunds were booked each time the order's lock was let go */
+    private array $bookedAtUnlock = [];
+
     private bool $lockFree = true;
 
     private ?\Closure $whenCopying = null;
@@ -103,6 +109,18 @@ class RefundBookingTest extends TestCase
         $this->assertSame('credit memo 000000001, state closed', $booked->bookingNote);
         $this->assertSame('100.00', $this->creditmemos[0]['adjustment_positive']);
         $this->assertSame(self::hash(1), $this->creditmemos[0]['transaction_id']);
+    }
+
+    /**
+     * Plan §9: a full refund credits the whole rest, whatever value was stated when it was made
+     */
+    public function testAFullRefundCreditsTheWholeRestWhateverItsStatedValue(): void
+    {
+        $this->order['can_ship'] = false;
+
+        $this->book($this->executed(1, '40', fiat: ['90.00', 'EUR']));
+
+        $this->assertSame('100.00', $this->creditmemos[0]['adjustment_positive']);
     }
 
     public function testAFullRefundLeavesAnOrderThatCanShipProcessingAndSaysSo(): void
@@ -152,6 +170,11 @@ class RefundBookingTest extends TestCase
         $this->assertSame([11 => 0, 13 => 0], $this->creditmemos[0]['qtys'], 'every parent item, at 0; not the child');
         $this->assertSame(0, $this->creditmemos[0]['shipping_amount']);
         $this->assertSame(0, $this->creditmemos[0]['adjustment_negative']);
+        $this->assertSame(
+            ['LedgerDirect: refund of 10 XRP, order_refund, transaction ' . self::hash(1), false, false],
+            $this->creditmemos[0]['comment'],
+            'hash, tokens and purpose; no mail (D10)'
+        );
     }
 
     /**
@@ -249,6 +272,17 @@ class RefundBookingTest extends TestCase
         $this->assertFalse($after->isBooked());
         $this->assertSame([], $this->creditmemos);
         $this->assertSame([$refund->id], array_map(fn (Refund $r) => $r->id, $this->service()->awaitingBooking('testnet')));
+
+        $this->lockFree = true;
+        $this->assertTrue($this->book($refund)->isBooked(), 'the claim was given back, the next run books it');
+    }
+
+    public function testARefundWorthLessThanACentIsBookedUnchanged(): void
+    {
+        $booked = $this->book($this->executed(1, '0.000001'));
+
+        $this->assertSame(RefundBooking::NOTE_TOO_SMALL, $booked->bookingNote);
+        $this->assertSame([], $this->creditmemos);
     }
 
     public function testAFailureGivesTheClaimBackAndNeverThrows(): void
@@ -307,8 +341,8 @@ class RefundBookingTest extends TestCase
     public function testTheCopyHoldsEveryExecutedRefundOfTheOrder(): void
     {
         $first = $this->book($this->executed(1, '10'));
-        $second = $this->book($this->executed(2, '5'));
         $this->executed(3, '1', executed: false);
+        $second = $this->book($this->executed(2, '5'));
 
         $this->assertCount(2, $this->copies);
         $this->assertSame([$first->id, $second->id], array_keys($this->copies[1]));
@@ -331,12 +365,14 @@ class RefundBookingTest extends TestCase
         $booked = $this->book($this->executed(1, '10'));
 
         $this->assertSame(['lock', 'credit memo', 'copy', 'history', 'unlock'], $this->calls);
+        $this->assertSame([1], $this->bookedAtUnlock, 'booked before the lock is let go');
         $this->assertTrue($booked->isBooked());
         $this->assertSame(
-            ['LedgerDirect: refund of 10 XRP executed on the ledger (order_refund, ' . self::hash(1)
-                . '): credit memo 000000001, partial, state processing.'],
+            ['escaped(LedgerDirect: refund of 10 XRP executed on the ledger (order_refund, ' . self::hash(1)
+                . '): credit memo 000000001, partial, state processing.)'],
             $this->comments
         );
+        $this->assertSame(['notified' => 0, 'visible' => 0], $this->historyFlags, 'no mail, not on the storefront (D10)');
     }
 
     private function book(Refund $refund): Refund
@@ -357,6 +393,10 @@ class RefundBookingTest extends TestCase
         });
         $lock->method('unlock')->willReturnCallback(function (): bool {
             $this->calls[] = 'unlock';
+            $this->bookedAtUnlock[] = count(array_filter(
+                $this->refunds->storedRows(),
+                static fn (array $row): bool => $row['booked_at'] !== null
+            ));
 
             return true;
         });
@@ -399,6 +439,13 @@ class RefundBookingTest extends TestCase
 
                 return $comment;
             });
+            foreach (['setIsCustomerNotified' => 'notified', 'setIsVisibleOnFront' => 'visible'] as $method => $flag) {
+                $comment->method($method)->willReturnCallback(function ($value) use ($comment, $flag) {
+                    $this->historyFlags[$flag] = $value;
+
+                    return $comment;
+                });
+            }
 
             return $comment;
         });
@@ -409,7 +456,7 @@ class RefundBookingTest extends TestCase
             return $comment;
         });
         $escaper = $this->createStub(Escaper::class);
-        $escaper->method('escapeHtml')->willReturnArgument(0);
+        $escaper->method('escapeHtml')->willReturnCallback(static fn (string $text): string => 'escaped(' . $text . ')');
 
         return new RefundBooking(
             $this->inMemoryRefundServices(['XRPL' => $this->refunds], ['XRPL' => $this->payments], $this->logger),
@@ -494,6 +541,13 @@ class RefundBookingTest extends TestCase
 
             return $creditmemo;
         });
+        $creditmemo->method('addComment')->willReturnCallback(
+            function (string $text, bool $notify = false, bool $visible = false) use (&$data, $creditmemo) {
+                $data['comment'] = [$text, $notify, $visible];
+
+                return $creditmemo;
+            }
+        );
         $creditmemo->method('getData')->willReturnCallback(function () use (&$data) {
             return $data;
         });

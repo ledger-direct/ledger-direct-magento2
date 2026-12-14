@@ -309,13 +309,17 @@ class RefundFacadeTest extends TestCase
      */
     public function testTheFollowedUpOrdersAreThoseWithARefundOfTheirMoney(): void
     {
-        $this->refunds['XRPL']->insert(self::aRefund(1, platformReference: '42'));
-        $this->refunds['XRPL']->insert(self::executedRefund(self::aRefund(2, platformReference: '43')));
-        $this->refunds['XRPL']->insert(self::aRefund(3, platformReference: '44')->cancelled(time()));
-        $this->refunds['XRPL']->insert(Refund::fromRow(['purpose' => Refund::PURPOSE_SURPLUS_RETURN]
-            + self::aRefund(4, platformReference: '45')->toRow(), 'XRPL'));
-        $this->refunds['XRPL']->insert(self::aRefund(5, platformReference: '46'));
-        $this->refunds['XRPL']->insert(self::aRefund(6, platformReference: '47'));
+        foreach ([
+            self::aRefund(1, platformReference: '42'),
+            self::executedRefund(self::aRefund(2, platformReference: '43')),
+            self::aRefund(3, platformReference: '44')->cancelled(time()),
+            Refund::fromRow(['purpose' => Refund::PURPOSE_SURPLUS_RETURN]
+                + self::executedRefund(self::aRefund(4, platformReference: '45'))->toRow(), 'XRPL'),
+            self::executedRefund(self::aRefund(5, platformReference: '46')),
+            self::executedRefund(self::aRefund(6, platformReference: '47')),
+        ] as $refund) {
+            $this->assertTrue($this->refunds['XRPL']->insert($refund), 'one open refund per payment');
+        }
         $this->orders = [42 => self::intent(), 43 => self::intent(), 44 => self::intent(), 45 => self::intent(),
             47 => PaymentIntent::quote('xahau-xah-payment', 'XAHAU', 'testnet', 'XAH', 'EUR', 'XAH/EUR', 8.3333, 1.5, self::$merchant, self::TAG)];
 
@@ -340,7 +344,7 @@ class RefundFacadeTest extends TestCase
     private static function executedRefund(Refund $refund): Refund
     {
         return $refund->executed(
-            str_repeat('C', 64),
+            str_pad(strtoupper(ltrim($refund->id, '0')), 64, 'C', STR_PAD_LEFT),
             22_475_200,
             time(),
             self::$merchant,
