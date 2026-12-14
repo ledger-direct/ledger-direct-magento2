@@ -288,7 +288,8 @@ class RefundBooking
             ? $this->credit($refunds, $refund, $order)
             : self::NOTE_NO_STATE_CHANGE . $refund->purpose;
 
-        // After the credit memo, which saves the order; Magento writes no column it did not change.
+        // After the credit memo: its save writes every column of the payment, the copy as it was
+        // loaded under the lock. The copy written here replaces it.
         $this->orderPayments->writeRefundCopy($order->getPayment(), $this->copy($refunds, $refund->platformReference));
         $this->comment($order, $refund, $note);
 

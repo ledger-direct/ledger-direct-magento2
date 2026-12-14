@@ -450,9 +450,13 @@ class OrderPaymentService
      * Write the copy of the order's executed refunds to its payment, that column alone
      *
      * The copy is rebuilt whole from the refund table for every booking (LD-0094), so the newest
-     * write is complete. Not set on the payment object as well: Magento writes only the fields an
-     * object changed since it was loaded, so an object loaded before this write leaves the column
-     * as it is when it is saved, and one that carried the copy would write back an older list.
+     * write is complete. Nothing keeps an older copy from being written back: Magento loads an
+     * order's payment through the payments collection, which records no stored data, so saving a
+     * payment that changed writes every column, this one as it was when the payment was loaded.
+     * Inside the module that is safe: every save that changes a payment runs under the order's
+     * settlement lock (OrderSettlementService::LOCK_PREFIX), on an order loaded after the lock was
+     * taken. Outside it, a save of a changed payment loaded before a booking writes the older copy
+     * back, until the next booking writes it whole again.
      *
      * @param OrderPaymentInterface $payment
      * @param array $copy by refund id: hash, amount, currency, issuer, purpose, executed_at
