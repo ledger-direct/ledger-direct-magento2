@@ -21,6 +21,8 @@
         "php": "~8.2.0 || ~8.3.0 || ~8.4.0 || ~8.5.0",
         "hardcastle/ledger-direct-core": "^0.14.1",
         "magento/framework": ">=103.0.7",
+        "magento/module-authorization": ">=100.4.7",
+        "magento/module-backend": ">=102.0.7",
         "magento/module-catalog": ">=104.0.7",
         "magento/module-checkout": ">=100.4.7",
         "magento/module-customer": ">=103.0.7",

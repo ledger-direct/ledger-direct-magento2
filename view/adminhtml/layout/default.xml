@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<page xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:View/Layout/etc/page_configuration.xsd">
+    <body>
+        <!-- Refund notices on every admin page with a header; the login page has no such container -->
+        <referenceContainer name="global.notices">
+            <block class="Hardcastle\LedgerDirect\Block\Adminhtml\RefundNotices"
+                   name="ledger_direct_refund_notices"
+                   after="global_notices"/>
+        </referenceContainer>
+    </body>
+</page>

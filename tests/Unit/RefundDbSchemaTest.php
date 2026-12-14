@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Hardcastle\LedgerDirect\Tests\Unit;
 
 use Hardcastle\LedgerDirect\Core\Xrpl\RefundSchema;
+use Hardcastle\LedgerDirect\Model\Notice\RefundNoticeStore;
+use Hardcastle\LedgerDirect\Setup\Patch\Schema\CreateRefundNoticeTables;
 use Hardcastle\LedgerDirect\Setup\Patch\Schema\CreateRefundTables;
 use Magento\Framework\App\DeploymentConfig;
 use Magento\Framework\App\ResourceConnection;
@@ -89,9 +91,68 @@ class RefundDbSchemaTest extends TestCase
         string $configured,
         string $prefix
     ): void {
-        $executed = [];
+        [$setup, $resourceConnection, $executed] = $this->shop($configured);
+
+        (new CreateRefundTables($setup, $resourceConnection))->apply();
+
+        $this->assertSame(
+            array_merge(RefundSchema::mysql($prefix, chain: 'XRPL'), RefundSchema::mysql($prefix, chain: 'XAHAU')),
+            $executed->getArrayCopy()
+        );
+    }
+
+    /**
+     * The notice tables the same way, under LD-0020's names
+     *
+     * @dataProvider tablePrefixes
+     */
+    #[DataProvider('tablePrefixes')]
+    public function testTheNoticePatchCreatesBothChainsNoticeTablesUnderTheNamesMagentoUses(
+        string $configured,
+        string $prefix
+    ): void {
+        [$setup, $resourceConnection, $executed] = $this->shop($configured);
+        $store = new RefundNoticeStore($resourceConnection);
+
+        (new CreateRefundNoticeTables($setup, $resourceConnection, $store))->apply();
+
+        $this->assertSame(
+            array_merge($store->mysql($prefix, 'XRPL'), $store->mysql($prefix, 'XAHAU')),
+            $executed->getArrayCopy()
+        );
+        $this->assertSame(<<<SQL
+            CREATE TABLE IF NOT EXISTS `{$prefix}ledger_direct_xahau_refund_notice` (
+                `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+                `kind` VARCHAR(16) NOT NULL,
+                `refund_id` VARCHAR(32) NOT NULL,
+                `platform_reference` VARCHAR(64) NOT NULL,
+                `text` TEXT NOT NULL,
+                `created_at` INT UNSIGNED NOT NULL,
+                PRIMARY KEY (`id`),
+                KEY `idx_ledger_direct_xahau_refund_notice_kind` (`kind`, `id`),
+                KEY `idx_ledger_direct_xahau_refund_notice_platform` (`platform_reference`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            SQL, $executed[2]);
+        $this->assertSame(<<<SQL
+            CREATE TABLE IF NOT EXISTS `{$prefix}ledger_direct_xahau_refund_notice_read` (
+                `notice_id` INT UNSIGNED NOT NULL,
+                `user_id` INT UNSIGNED NOT NULL,
+                `read_at` INT UNSIGNED NOT NULL,
+                PRIMARY KEY (`notice_id`, `user_id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            SQL, $executed[3]);
+    }
+
+    /**
+     * A shop whose connection records the statements it runs, with this table prefix configured
+     *
+     * @return array{0: SchemaSetupInterface, 1: ResourceConnection, 2: \ArrayObject<int, string>}
+     */
+    private function shop(string $configured): array
+    {
+        $executed = new \ArrayObject();
         $connection = $this->createStub(AdapterInterface::class);
-        $connection->method('query')->willReturnCallback(function (string $sql) use (&$executed) {
+        $connection->method('query')->willReturnCallback(function (string $sql) use ($executed) {
             $executed[] = $sql;
             return null;
         });
@@ -110,14 +171,8 @@ class RefundDbSchemaTest extends TestCase
         );
         $connectionFactory = $this->createStub(ConnectionFactoryInterface::class);
         $connectionFactory->method('create')->willReturn($connection);
-        $resourceConnection = new ResourceConnection($config, $connectionFactory, $deploymentConfig);
 
-        (new CreateRefundTables($setup, $resourceConnection))->apply();
-
-        $this->assertSame(
-            array_merge(RefundSchema::mysql($prefix, chain: 'XRPL'), RefundSchema::mysql($prefix, chain: 'XAHAU')),
-            $executed
-        );
+        return [$setup, new ResourceConnection($config, $connectionFactory, $deploymentConfig), $executed];
     }
 
     /**
@@ -143,7 +198,12 @@ class RefundDbSchemaTest extends TestCase
         $whitelist = is_file($path) ? json_decode((string) file_get_contents($path), true) : [];
         $this->assertIsArray($whitelist, 'the whitelist is a JSON object');
 
-        foreach ([RefundSchema::TABLE, RefundSchema::TABLE_XAHAU] as $table) {
+        $notices = array_values(RefundNoticeStore::TABLES);
+        $tables = [RefundSchema::TABLE, RefundSchema::TABLE_XAHAU, ...$notices];
+        foreach ($notices as $notice) {
+            $tables[] = $notice . '_read';
+        }
+        foreach ($tables as $table) {
             $this->assertSame([], $xml->xpath('/schema/table[@name="' . $table . '"]'), "$table is not declared");
             $this->assertArrayNotHasKey($table, $whitelist, "$table is not whitelisted");
         }
@@ -156,6 +216,14 @@ class RefundDbSchemaTest extends TestCase
             new CreateRefundTables(
                 $this->createStub(SchemaSetupInterface::class),
                 $this->createStub(ResourceConnection::class)
+            )
+        );
+        $this->assertNotInstanceOf(
+            PatchRevertableInterface::class,
+            new CreateRefundNoticeTables(
+                $this->createStub(SchemaSetupInterface::class),
+                $this->createStub(ResourceConnection::class),
+                $this->createStub(RefundNoticeStore::class)
             )
         );
         $this->assertFileDoesNotExist(dirname(__DIR__, 2) . '/Setup/Uninstall.php');

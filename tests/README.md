@@ -10,9 +10,10 @@ Structure:
   (`tests/Mock/Http/StubHttpClient.php`), the transaction repository port and Magento's repositories.
 - tests/Mock/** – hand-written test doubles shared between tests
 - tests/Database/** – the core's refund repository contract against a real MySQL or MariaDB through
-  Magento's own adapter; each test creates and drops a table of its own. Skipped unless
-  `LD_TEST_DB_HOST`, `LD_TEST_DB_NAME`, `LD_TEST_DB_USER` and `LD_TEST_DB_PASSWORD` name an empty
-  database to use; run with `--testsuite "LedgerDirect Database Tests"`.
+  Magento's own adapter; each test creates and drops a table of its own. Skipped only when
+  `LD_TEST_DB_HOST` is absent or empty. Once it is set, `LD_TEST_DB_NAME`, `LD_TEST_DB_USER` and
+  `LD_TEST_DB_PASSWORD` must name an empty database to use: an incomplete or wrong configuration is
+  an error, not a skip. Run with `--testsuite "LedgerDirect Database Tests"`.
 - tests/Integration/** – smoke/integration tests that rely on Magento framework being present; tests will skip if not available
 
 Running tests
