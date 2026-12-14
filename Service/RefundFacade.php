@@ -475,22 +475,42 @@ class RefundFacade
                         $summary['findings'] += count($result->findings);
                         $summary['unreachable'] += count($result->unreachable);
                     }
+                } catch (Throwable $error) {
+                    ++$summary['failed'];
+                    $this->networkFailed('could not be looked after', $chain, $network, $error);
+                }
 
+                // Apart from the look: one that fails on an account keeps no booking back.
+                try {
                     foreach ($this->service($chain)->awaitingBooking($network) as $refund) {
                         $summary['booked'] += $this->book($refund)->isBooked() ? 1 : 0;
                     }
                 } catch (Throwable $error) {
                     ++$summary['failed'];
-                    $this->logger->error('LedgerDirect: the refunds of a network could not be looked after', [
-                        'chain' => $chain,
-                        'network' => $network,
-                        'exception' => $error->getMessage(),
-                    ]);
+                    $this->networkFailed('could not be booked', $chain, $network, $error);
                 }
             }
         }
 
         return $summary;
+    }
+
+    /**
+     * Logs a pass over a network's refunds that failed; the next run tries again
+     *
+     * @param string $what what could not be done with them
+     * @param string $chain
+     * @param string $network
+     * @param Throwable $error
+     * @return void
+     */
+    private function networkFailed(string $what, string $chain, string $network, Throwable $error): void
+    {
+        $this->logger->error('LedgerDirect: the refunds of a network ' . $what, [
+            'chain' => $chain,
+            'network' => $network,
+            'exception' => $error->getMessage(),
+        ]);
     }
 
     /**

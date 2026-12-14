@@ -349,7 +349,31 @@ class RefundFacadeTest extends TestCase
         $this->assertSame(['accounts', 'incomplete', 'executed', 'findings', 'unreachable', 'booked', 'failed'], array_keys($summary));
         $this->assertSame([self::aRefund(2, 'XAHAU')->id], $this->booked);
         $this->assertSame(1, $summary['booked']);
-        $this->assertSame(2, $summary['failed'], 'testnet and mainnet of the broken chain');
+        $this->assertSame(4, $summary['failed'], 'the look and the bookings, on testnet and mainnet of the broken chain');
+    }
+
+    public function testALookThatFailsKeepsNoBookingBack(): void
+    {
+        $stranded = self::executedRefund(self::aRefund(3));
+        $reads = 0;
+        $table = $this->createStub(RefundRepositoryInterface::class);
+        $table->method('watchedAccounts')->willReturnCallback(
+            static fn (string $network): array => $network === 'testnet' ? [self::$merchant] : []
+        );
+        $table->method('findWatched')->willReturnCallback(function () use (&$reads, $stranded): array {
+            if (++$reads === 1) {
+                throw new RuntimeException('a row the look cannot read');
+            }
+
+            return [$stranded];
+        });
+        $this->refunds['XRPL'] = $table;
+
+        $summary = $this->facade()->lookAfterWatched();
+
+        $this->assertSame([$stranded->id], $this->booked);
+        $this->assertSame(1, $summary['booked']);
+        $this->assertSame(1, $summary['failed'], 'the look on testnet');
     }
 
     /**
