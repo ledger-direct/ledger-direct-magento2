@@ -9,11 +9,13 @@ use Hardcastle\LedgerDirect\Core\Refund\PaymentOverview;
 use Hardcastle\LedgerDirect\Core\Refund\ReconcileResult;
 use Hardcastle\LedgerDirect\Core\Refund\Refund;
 use Hardcastle\LedgerDirect\Core\Refund\RefundCancellation;
+use Hardcastle\LedgerDirect\Core\Refund\RefundChange;
 use Hardcastle\LedgerDirect\Core\Refund\RefundPreview;
 use Hardcastle\LedgerDirect\Core\Refund\RefundRefusedException;
 use Hardcastle\LedgerDirect\Core\Refund\RefundRequest;
 use Hardcastle\LedgerDirect\Core\Xrpl\LedgerAmount;
 use Hardcastle\LedgerDirect\Core\Xrpl\LedgerTransaction;
+use Hardcastle\LedgerDirect\Core\Xrpl\RefundReconciler;
 use Hardcastle\LedgerDirect\Core\Xrpl\RefundService;
 use Hardcastle\LedgerDirect\Model\Explorer;
 use Hardcastle\LedgerDirect\Model\RefundServices;
@@ -44,6 +46,9 @@ use Throwable;
  * - **The receiving account is read before a refund is created** (LD-0096): the core counts what
  *   the transaction table holds, and a payment that is on the ledger before the refund has to be
  *   stored before it, or it would be taken for a payment after the refund.
+ * - **The cron looks after refunds first** (LD-0054, LD-0096): every followed-up paying account
+ *   and every execution waiting for its booking, then the orders whose refund is followed up, so
+ *   their receiving accounts are synced before the core looks for payments after the refund.
  */
 class RefundFacade
 {
@@ -84,24 +89,32 @@ class RefundFacade
     private LoggerInterface $logger;
 
     /**
+     * @var RefundBooking
+     */
+    private RefundBooking $booking;
+
+    /**
      * @param RefundServices $refundServices
      * @param OrderPaymentService $orderPayments
      * @param RefundNotifier $notifier
      * @param Explorer $explorer
      * @param LoggerInterface $logger
+     * @param RefundBooking $booking
      */
     public function __construct(
         RefundServices $refundServices,
         OrderPaymentService $orderPayments,
         RefundNotifier $notifier,
         Explorer $explorer,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        RefundBooking $booking
     ) {
         $this->refundServices = $refundServices;
         $this->orderPayments = $orderPayments;
         $this->notifier = $notifier;
         $this->explorer = $explorer;
         $this->logger = $logger;
+        $this->booking = $booking;
     }
 
     /**
@@ -378,30 +391,7 @@ class RefundFacade
      */
     public function took(ReconcileResult $result): void
     {
-        foreach ($result->findings as $change) {
-            if ($change->finding !== null) {
-                $this->notifier->finding($change->after, $change->finding);
-            }
-        }
-
-        foreach ($result->executed as $refund) {
-            $this->logger->info('LedgerDirect: refund found executed on the ledger', [
-                'refund' => $refund->id,
-                'chain' => $refund->chain,
-                'network' => $refund->network,
-                'order' => $refund->platformReference,
-                'hash' => $refund->executedHash,
-                'matched_by' => $refund->matchedBy,
-            ]);
-        }
-
-        if (!$result->complete) {
-            $this->logger->warning('LedgerDirect: the paying account could not be read to the end', [
-                'account' => $result->account,
-                'network' => $result->network,
-                'reason' => $result->error,
-            ]);
-        }
+        $this->report($result);
 
         foreach ($result->unreachable as $refund) {
             $this->logger->warning(
@@ -422,19 +412,225 @@ class RefundFacade
     }
 
     /**
+     * The cron's look after refunds: every followed-up paying account, then every pending booking
+     *
+     * On each chain and network.
+     * Open refunds are looked after on every run, closed ones hourly for seven days; the core keeps
+     * that pace (RefundReconciler::GRACE_SECONDS, GRACE_INTERVAL_SECONDS). A look books nothing
+     * itself: what it found executed waits for its booking with everything else, so one that failed
+     * on an earlier run is tried again here. A refund from before a reset of the test network is
+     * counted, not logged one by one: it stays until it is cancelled, and a line per refund every
+     * run says nothing new. A network that fails is logged and counted; the others go on.
+     *
+     * @return array<string, int> accounts, incomplete, executed, findings, unreachable, booked, failed
+     */
+    public function lookAfterWatched(): array
+    {
+        $summary = ['accounts' => 0, 'incomplete' => 0, 'executed' => 0, 'findings' => 0, 'unreachable' => 0,
+            'booked' => 0, 'failed' => 0];
+
+        foreach ($this->refundServices->chains() as $chain) {
+            foreach (ChainCatalog::chain($chain)->networks as $network) {
+                try {
+                    foreach ($this->refundServices->reconciler($chain)->reconcileWatched($network) as $result) {
+                        $this->report($result);
+
+                        ++$summary['accounts'];
+                        $summary['incomplete'] += $result->complete ? 0 : 1;
+                        $summary['executed'] += count($result->executed);
+                        $summary['findings'] += count($result->findings);
+                        $summary['unreachable'] += count($result->unreachable);
+                    }
+
+                    foreach ($this->service($chain)->awaitingBooking($network) as $refund) {
+                        $summary['booked'] += $this->book($refund)->isBooked() ? 1 : 0;
+                    }
+                } catch (Throwable $error) {
+                    ++$summary['failed'];
+                    $this->logger->error('LedgerDirect: the refunds of a network could not be looked after', [
+                        'chain' => $chain,
+                        'network' => $network,
+                        'exception' => $error->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        return $summary;
+    }
+
+    /**
+     * The orders with a refund of their money that is followed up, each with its payment record
+     *
+     * Open, or closed within the core's grace period, and not cancelled; a return is not followed
+     * up for payments. In any state of the order, closed and canceled included: the cron syncs
+     * their receiving accounts and then hands them to lookForPaymentsAfter(). A table that cannot be
+     * read, an order that is gone and a payment record that cannot be read or is on another chain
+     * are logged or left out; none keeps the others back.
+     *
+     * @return array<int, PaymentIntent> by the order's entity id
+     */
+    public function followedUpOrders(): array
+    {
+        $closedSince = time() - RefundReconciler::GRACE_SECONDS;
+        $references = [];
+
+        foreach ($this->refundServices->chains() as $chain) {
+            foreach (ChainCatalog::chain($chain)->networks as $network) {
+                try {
+                    foreach ($this->followedUpReferences($chain, $network, $closedSince) as $reference) {
+                        $references[$reference] = $chain;
+                    }
+                } catch (Throwable $error) {
+                    $this->logger->error('LedgerDirect: refunds could not be read to look for payments after them', [
+                        'chain' => $chain,
+                        'network' => $network,
+                        'exception' => $error->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        $intents = [];
+
+        foreach ($references as $reference => $chain) {
+            if (preg_match('/^[1-9]\d{0,9}\z/', (string) $reference) !== 1) {
+                continue;
+            }
+
+            try {
+                $intent = $this->orderPayments->readPaymentIntent($this->orderPayments->getOrderById((int) $reference));
+            } catch (Throwable $error) {
+                $intent = null;
+                $this->logger->warning('LedgerDirect: the payment record of an order with a refund could not be read', [
+                    'order' => (string) $reference,
+                    'exception' => $error->getMessage(),
+                ]);
+            }
+
+            // A record on another chain than its refund's table is not this table's to ask about.
+            if ($intent !== null && $intent->chain === $chain) {
+                $intents[(int) $reference] = $intent;
+            }
+        }
+
+        return $intents;
+    }
+
+    /**
+     * What the orders with a followed-up refund of their money are filed under, on one network
+     *
+     * @param string $chain
+     * @param string $network
+     * @param int $closedSince
+     * @return string[]
+     */
+    private function followedUpReferences(string $chain, string $network, int $closedSince): array
+    {
+        $table = $this->refundServices->repository($chain);
+        $references = [];
+
+        foreach ($table->watchedAccounts($network, $closedSince) as $account) {
+            foreach ($table->findWatched($network, $account, $closedSince) as $refund) {
+                if ($refund->purpose === Refund::PURPOSE_ORDER_REFUND && !$refund->isCancelled()) {
+                    $references[] = $refund->platformReference;
+                }
+            }
+        }
+
+        return $references;
+    }
+
+    /**
+     * Asks the core for payments that arrived after an order's refund (LD-0096) and tells each one
+     *
+     * Run after the receiving accounts are synced: the core counts what the table holds.
+     *
+     * @param array $orders PaymentIntent by the order's entity id, as followedUpOrders() returns them
+     * @return int the changes told
+     */
+    public function lookForPaymentsAfter(array $orders): int
+    {
+        $told = 0;
+
+        foreach ($orders as $orderId => $intent) {
+            try {
+                $changes = $this->service($intent->chain)->lookForPaymentsAfter($intent, (string) $orderId);
+            } catch (Throwable $error) {
+                $this->logger->error('LedgerDirect: could not look for payments after the refund of an order', [
+                    'order' => (string) $orderId,
+                    'exception' => $error->getMessage(),
+                ]);
+
+                continue;
+            }
+
+            foreach ($changes as $change) {
+                $this->tell($change);
+                ++$told;
+            }
+        }
+
+        return $told;
+    }
+
+    /**
+     * Findings to the admin and the log, executions and an unfinished look to the log; books nothing
+     *
+     * @param ReconcileResult $result
+     * @return void
+     */
+    private function report(ReconcileResult $result): void
+    {
+        foreach ($result->findings as $change) {
+            $this->tell($change);
+        }
+
+        foreach ($result->executed as $refund) {
+            $this->logger->info('LedgerDirect: refund found executed on the ledger', [
+                'refund' => $refund->id,
+                'chain' => $refund->chain,
+                'network' => $refund->network,
+                'order' => $refund->platformReference,
+                'hash' => $refund->executedHash,
+                'matched_by' => $refund->matchedBy,
+            ]);
+        }
+
+        if (!$result->complete) {
+            $this->logger->warning('LedgerDirect: the paying account could not be read to the end', [
+                'account' => $result->account,
+                'network' => $result->network,
+                'reason' => $result->error,
+            ]);
+        }
+    }
+
+    /**
+     * A finding to the admin and the log; a change without one tells nothing
+     *
+     * @param RefundChange $change
+     * @return void
+     */
+    private function tell(RefundChange $change): void
+    {
+        if ($change->finding !== null) {
+            $this->notifier->finding($change->after, $change->finding);
+        }
+    }
+
+    /**
      * Where an executed refund is booked on its order (LD-0094): once, through the core's claim
      *
-     * Not yet: the booking comes with its own step, and so does the hold on the order. Until then
-     * an executed refund stays unbooked, and the core keeps listing it as awaiting booking
-     * (RefundService::awaitingBooking()) for whoever books it later. This is the one place the
-     * booking goes; took(), look() and attach() pass every execution here.
+     * This is the one place the booking goes; took(), look(), attach() and the cron pass every
+     * execution here (RefundBooking).
      *
      * @param Refund $refund
-     * @return Refund the refund as booked; the same one until the booking exists
+     * @return Refund the refund as it is afterwards
      */
     private function book(Refund $refund): Refund
     {
-        return $refund;
+        return $this->booking->book($refund);
     }
 
     /**

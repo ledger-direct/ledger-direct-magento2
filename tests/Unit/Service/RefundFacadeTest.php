@@ -24,6 +24,7 @@ use Hardcastle\LedgerDirect\Model\ChainServices;
 use Hardcastle\LedgerDirect\Model\Explorer;
 use Hardcastle\LedgerDirect\Model\RefundServices;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
+use Hardcastle\LedgerDirect\Service\RefundBooking;
 use Hardcastle\LedgerDirect\Service\RefundFacade;
 use Hardcastle\LedgerDirect\Service\RefundNotifier;
 use Hardcastle\LedgerDirect\Tests\Mock\Http\StubHttpClient;
@@ -57,6 +58,12 @@ class RefundFacadeTest extends TestCase
 
     /** @var array<int, array{0: string, 1: string, 2: string, 3: bool}> */
     private array $syncs = [];
+
+    /** @var string[] the refunds handed to the booking, by id */
+    private array $booked = [];
+
+    /** @var array<int, PaymentIntent> the payment record of each order the facade may read */
+    private array $orders = [];
 
     protected function setUp(): void
     {
@@ -148,6 +155,7 @@ class RefundFacadeTest extends TestCase
             'LedgerDirect: the paying account could not be read to the end',
             'LedgerDirect: refund from before a reset of the test network, no payment for it can be found',
         ], array_column($this->logger->records(), 'message'));
+        $this->assertSame([$executed->id], $this->booked, 'the execution goes to its booking');
     }
 
     /**
@@ -276,6 +284,72 @@ class RefundFacadeTest extends TestCase
         $this->assertSame([['XRPL', self::$merchant, 'testnet', true]], $this->syncs);
     }
 
+    /**
+     * The cron's look (plan §11 step 1): every execution waiting for its booking is booked, on
+     * each chain, and a chain whose table fails is counted and keeps the other from nothing
+     */
+    public function testTheCronBooksWhatAwaitsItsBookingOnEveryChain(): void
+    {
+        $this->refunds['XAHAU']->insert(self::executedRefund(self::aRefund(2, 'XAHAU')));
+        $broken = $this->createStub(RefundRepositoryInterface::class);
+        $broken->method('watchedAccounts')->willThrowException(new RuntimeException('table gone'));
+        $this->refunds['XRPL'] = $broken;
+
+        $summary = $this->facade()->lookAfterWatched();
+
+        $this->assertSame(['accounts', 'incomplete', 'executed', 'findings', 'unreachable', 'booked', 'failed'], array_keys($summary));
+        $this->assertSame([self::aRefund(2, 'XAHAU')->id], $this->booked);
+        $this->assertSame(1, $summary['booked']);
+        $this->assertSame(2, $summary['failed'], 'testnet and mainnet of the broken chain');
+    }
+
+    /**
+     * Plan §11 step 2: orders whose refund of their money is followed up, closed ones included;
+     * returns, cancelled refunds, orders that are gone and records on another chain are not
+     */
+    public function testTheFollowedUpOrdersAreThoseWithARefundOfTheirMoney(): void
+    {
+        $this->refunds['XRPL']->insert(self::aRefund(1, platformReference: '42'));
+        $this->refunds['XRPL']->insert(self::executedRefund(self::aRefund(2, platformReference: '43')));
+        $this->refunds['XRPL']->insert(self::aRefund(3, platformReference: '44')->cancelled(time()));
+        $this->refunds['XRPL']->insert(Refund::fromRow(['purpose' => Refund::PURPOSE_SURPLUS_RETURN]
+            + self::aRefund(4, platformReference: '45')->toRow(), 'XRPL'));
+        $this->refunds['XRPL']->insert(self::aRefund(5, platformReference: '46'));
+        $this->refunds['XRPL']->insert(self::aRefund(6, platformReference: '47'));
+        $this->orders = [42 => self::intent(), 43 => self::intent(), 44 => self::intent(), 45 => self::intent(),
+            47 => PaymentIntent::quote('xahau-xah-payment', 'XAHAU', 'testnet', 'XAH', 'EUR', 'XAH/EUR', 8.3333, 1.5, self::$merchant, self::TAG)];
+
+        $this->assertSame([42, 43], array_keys($this->facade()->followedUpOrders()));
+    }
+
+    /**
+     * Plan §11 step 4: a payment that arrived after the refund is told, and counted
+     */
+    public function testAPaymentAfterTheRefundIsToldAndCounted(): void
+    {
+        $refund = self::aRefund(1, platformReference: '42');
+        $this->refunds['XRPL']->insert($refund);
+        $this->paid('B', '1500000');
+
+        $told = $this->facade()->lookForPaymentsAfter([42 => self::intent()]);
+
+        $this->assertSame(1, $told);
+        $this->assertSame([['finding', $refund->id, RefundFinding::PAYMENT_AFTER_REFUND]], $this->told);
+    }
+
+    private static function executedRefund(Refund $refund): Refund
+    {
+        return $refund->executed(
+            str_repeat('C', 64),
+            22_475_200,
+            time(),
+            self::$merchant,
+            LedgerAmount::native('1.5'),
+            Refund::MATCHED_BY_REFERENCE,
+            time()
+        );
+    }
+
     private function facade(): RefundFacade
     {
         $cache = new InMemoryCache();
@@ -311,6 +385,18 @@ class RefundFacadeTest extends TestCase
                 return $throttled ? OrderPaymentService::SYNC_DONE : OrderPaymentService::SYNC_FAILED;
             }
         );
+        $orderPayments->method('getOrderById')->willReturnCallback(function (int $id): OrderInterface {
+            if (!isset($this->orders[$id])) {
+                throw new RuntimeException('no such order');
+            }
+            $order = $this->createStub(OrderInterface::class);
+            $order->method('getEntityId')->willReturn((string) $id);
+
+            return $order;
+        });
+        $orderPayments->method('readPaymentIntent')->willReturnCallback(
+            fn (OrderInterface $order): ?PaymentIntent => $this->orders[(int) $order->getEntityId()] ?? null
+        );
         $notifier = $this->createStub(RefundNotifier::class);
         $notifier->method('finding')->willReturnCallback(function (Refund $refund, RefundFinding $finding): void {
             $this->told[] = ['finding', $refund->id, $finding->code];
@@ -319,7 +405,14 @@ class RefundFacadeTest extends TestCase
             $this->told[] = ['destination', $refund->id];
         });
 
-        return new RefundFacade($services, $orderPayments, $notifier, new Explorer(), $this->logger);
+        $booking = $this->createStub(RefundBooking::class);
+        $booking->method('book')->willReturnCallback(function (Refund $refund): Refund {
+            $this->booked[] = $refund->id;
+
+            return $refund->isExecuted() ? $refund->booked(1_800_000_300, 'booked') : $refund;
+        });
+
+        return new RefundFacade($services, $orderPayments, $notifier, new Explorer(), $this->logger, $booking);
     }
 
     /**

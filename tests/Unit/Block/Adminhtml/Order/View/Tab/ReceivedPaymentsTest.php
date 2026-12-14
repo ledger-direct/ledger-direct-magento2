@@ -24,6 +24,7 @@ use Hardcastle\LedgerDirect\Model\PaymentMethods;
 use Hardcastle\LedgerDirect\Model\QrCode;
 use Hardcastle\LedgerDirect\Model\RefundServices;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
+use Hardcastle\LedgerDirect\Service\RefundBooking;
 use Hardcastle\LedgerDirect\Service\RefundFacade;
 use Hardcastle\LedgerDirect\Service\RefundNotifier;
 use Hardcastle\LedgerDirect\Tests\Mock\Http\StubHttpClient;
@@ -400,7 +401,7 @@ class ReceivedPaymentsTest extends TestCase
             $throttles
         );
 
-        return new RefundFacade($services, $orderPayments, $this->createStub(RefundNotifier::class), new Explorer(), $logger);
+        return new RefundFacade($services, $orderPayments, $this->createStub(RefundNotifier::class), new Explorer(), $logger, $this->createStub(RefundBooking::class));
     }
 
     /**
