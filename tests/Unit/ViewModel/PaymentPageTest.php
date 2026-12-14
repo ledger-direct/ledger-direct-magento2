@@ -3,6 +3,10 @@ declare(strict_types=1);
 
 namespace Hardcastle\LedgerDirect\Tests\Unit\ViewModel;
 
+use BaconQrCode\Renderer\Image\SvgImageBackEnd;
+use BaconQrCode\Renderer\ImageRenderer;
+use BaconQrCode\Renderer\RendererStyle\RendererStyle;
+use BaconQrCode\Writer;
 use Hardcastle\LedgerDirect\Api\Data\XrpPaymentInterface;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentStatus;
@@ -20,6 +24,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Hardcastle\LedgerDirect\Model\Explorer;
+use Hardcastle\LedgerDirect\Model\QrCode;
 
 /**
  * What the template gets to see, per payment state: the numbers a customer types into a
@@ -71,7 +76,7 @@ class PaymentPageTest extends TestCase
         $storeManager = $this->createMock(StoreManagerInterface::class);
         $storeManager->method('getStore')->willReturn($this->store);
 
-        $this->viewModel = new PaymentPage($this->config, $this->scopeConfig, $priceCurrency, $urlBuilder, $assets, $storeManager, new Explorer());
+        $this->viewModel = new PaymentPage($this->config, $this->scopeConfig, $priceCurrency, $urlBuilder, $assets, $storeManager, new Explorer(), new QrCode());
     }
 
     public function testAWaitingXrpOrderShowsTheRequestInDropsAndInTheQrRequest(): void
@@ -93,6 +98,22 @@ class PaymentPageTest extends TestCase
         self::assertSame('XRPL', $view['chain']);
         self::assertSame(0, $view['paid_share']);
         self::assertSame('#1f5eff', $view['accent']);
+    }
+
+    /**
+     * The code the page draws without JavaScript is the one it drew before the admin shared the
+     * building block: the payment request, 320 pixels, a quiet zone of one module, as SVG
+     */
+    public function testTheQrCodeIsThePaymentRequestAsThePageAlwaysDrewIt(): void
+    {
+        $intent = $this->xrpIntent(0.83211, self::NOW + 200);
+        $view = $this->viewModel->forBlock($this->block($intent, ['amount_requested' => '0.83211']));
+        $writer = new Writer(new ImageRenderer(new RendererStyle(320, 1), new SvgImageBackEnd()));
+
+        self::assertSame(
+            'data:image/svg+xml;base64,' . base64_encode($writer->writeString($view['payment_uri'])),
+            $view['qr_data_uri']
+        );
     }
 
     public function testAPartialPaymentAsksForTheShortfall(): void
@@ -254,7 +275,8 @@ class PaymentPageTest extends TestCase
             $urlBuilder,
             $this->createMock(Repository::class),
             $storeManager,
-            new Explorer()
+            new Explorer(),
+            new QrCode()
         );
 
         $view = $viewModel->forBlock($this->block($this->xrpIntent(1.0, self::NOW + 200), ['amount_requested' => '1']));

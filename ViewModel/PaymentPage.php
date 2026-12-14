@@ -8,10 +8,6 @@
 
 namespace Hardcastle\LedgerDirect\ViewModel;
 
-use BaconQrCode\Renderer\Image\SvgImageBackEnd;
-use BaconQrCode\Renderer\ImageRenderer;
-use BaconQrCode\Renderer\RendererStyle\RendererStyle;
-use BaconQrCode\Writer;
 use Hardcastle\LedgerDirect\Api\Data\XrpPaymentInterface;
 use Hardcastle\LedgerDirect\Core\ChainCatalog;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
@@ -22,6 +18,7 @@ use Hardcastle\LedgerDirect\Core\Xrpl\XrplAmount;
 use Hardcastle\LedgerDirect\Helper\SystemConfig;
 use Hardcastle\LedgerDirect\Model\Config\Source\LogoMode;
 use Hardcastle\LedgerDirect\Model\Explorer;
+use Hardcastle\LedgerDirect\Model\QrCode;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\Pricing\PriceCurrencyInterface;
 use Magento\Framework\UrlInterface;
@@ -86,6 +83,11 @@ class PaymentPage implements ArgumentInterface
     private Explorer $explorer;
 
     /**
+     * @var QrCode
+     */
+    private QrCode $qrCode;
+
+    /**
      * @param SystemConfig $config
      * @param ScopeConfigInterface $scopeConfig
      * @param PriceCurrencyInterface $priceCurrency
@@ -93,6 +95,7 @@ class PaymentPage implements ArgumentInterface
      * @param AssetRepository $assetRepository
      * @param StoreManagerInterface $storeManager
      * @param Explorer $explorer
+     * @param QrCode $qrCode
      */
     public function __construct(
         SystemConfig $config,
@@ -101,7 +104,8 @@ class PaymentPage implements ArgumentInterface
         UrlInterface $urlBuilder,
         AssetRepository $assetRepository,
         StoreManagerInterface $storeManager,
-        Explorer $explorer
+        Explorer $explorer,
+        QrCode $qrCode
     ) {
         $this->config = $config;
         $this->scopeConfig = $scopeConfig;
@@ -110,6 +114,7 @@ class PaymentPage implements ArgumentInterface
         $this->assetRepository = $assetRepository;
         $this->storeManager = $storeManager;
         $this->explorer = $explorer;
+        $this->qrCode = $qrCode;
     }
 
     /**
@@ -160,7 +165,7 @@ class PaymentPage implements ArgumentInterface
             'amount_due' => $amountDue,
             'amount_drops' => $isToken ? null : XrplAmount::xrpToDrops($amountDue),
             'payment_uri' => $paymentUri,
-            'qr_data_uri' => $this->qrDataUri($paymentUri),
+            'qr_data_uri' => $this->qrCode->dataUri($paymentUri),
             'paid_share' => $this->paidShare($amountPaid, $amountRequested, $state),
             'rate_display' => $this->rate($info->getExchangeRate()),
             'currency_code' => $info->getCurrencyCode(),
@@ -256,19 +261,6 @@ class PaymentPage implements ArgumentInterface
         }
 
         return (int) max(0, min(100, floor((float) $amountPaid / (float) $amountRequested * 100)));
-    }
-
-    /**
-     * The QR code the page shows without JavaScript - the script redraws the same request
-     *
-     * @param string $paymentUri
-     * @return string
-     */
-    private function qrDataUri(string $paymentUri): string
-    {
-        $writer = new Writer(new ImageRenderer(new RendererStyle(320, 1), new SvgImageBackEnd()));
-
-        return 'data:image/svg+xml;base64,' . base64_encode($writer->writeString($paymentUri));
     }
 
     /**
