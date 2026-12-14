@@ -394,9 +394,11 @@ class RefundBooking
     /**
      * The refund's value in the order's currency (plan D8)
      *
-     * The value the merchant stated in the order's currency when there is one; else the tokens
-     * delivered at the order's own rate, grand total over tokens requested. Rounded down to what
-     * Magento books, so a refund never credits more than it is worth.
+     * The value the merchant stated in the order's currency when there is one and the ledger
+     * delivered what was asked; else the tokens delivered at the order's own rate, grand total
+     * over tokens requested. An execution of another amount (the core's deviation `amount`) is
+     * worth what it delivered, not what was stated. Rounded down to what Magento books, so a
+     * refund never credits more than it is worth.
      *
      * @param Refund $refund
      * @param PaymentIntent $intent
@@ -407,7 +409,10 @@ class RefundBooking
     {
         $currency = strtoupper((string) $order->getOrderCurrencyCode());
 
-        if ($refund->fiatAmount !== null && strtoupper((string) $refund->fiatCurrency) === $currency) {
+        if ($refund->fiatAmount !== null
+            && strtoupper((string) $refund->fiatCurrency) === $currency
+            && !in_array(Refund::DEVIATION_AMOUNT, $refund->deviations, true)
+        ) {
             return BigDecimal::of($refund->fiatAmount)->toScale(self::SCALE, $this->down());
         }
 

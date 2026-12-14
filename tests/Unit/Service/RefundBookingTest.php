@@ -149,6 +149,16 @@ class RefundBookingTest extends TestCase
     }
 
     /**
+     * The core's deviation `amount`: what the ledger delivered is what the refund is worth
+     */
+    public function testAnExecutionOfAnotherAmountIsWorthWhatItDelivered(): void
+    {
+        $this->book($this->executed(1, '10', fiat: ['30.00', 'EUR'], deliveredInstead: '4'));
+
+        $this->assertSame('10.00', $this->creditmemos[0]['adjustment_positive'], '4 / 40 * 100, not the 30.00 stated');
+    }
+
+    /**
      * A credit memo's adjustment is a base amount: 25.00 EUR at 0.9 EUR per USD is 27.77 USD
      */
     public function testInAnotherBaseCurrencyTheBaseAmountIsCredited(): void
@@ -584,6 +594,7 @@ class RefundBookingTest extends TestCase
      * An order refund of the source payment, stored and executed with what it delivered
      *
      * @param array{string, string}|null $fiat amount and currency stated in the shop's currency
+     * @param string|null $deliveredInstead what the ledger delivered when it was not what was asked
      */
     private function executed(
         int $number,
@@ -591,7 +602,8 @@ class RefundBookingTest extends TestCase
         string $purpose = Refund::PURPOSE_ORDER_REFUND,
         ?array $fiat = null,
         bool $executed = true,
-        string $source = self::SOURCE
+        string $source = self::SOURCE,
+        ?string $deliveredInstead = null
     ): Refund {
         $refund = Refund::request(
             id: str_pad(dechex($number), 32, '0', STR_PAD_LEFT),
@@ -618,7 +630,7 @@ class RefundBookingTest extends TestCase
                 22_475_100 + $number,
                 self::EXECUTED_AT,
                 self::$merchant,
-                LedgerAmount::native($delivered),
+                LedgerAmount::native($deliveredInstead ?? $delivered),
                 Refund::MATCHED_BY_REFERENCE,
                 time()
             );
