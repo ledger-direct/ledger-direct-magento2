@@ -11,6 +11,7 @@ use Hardcastle\LedgerDirect\Core\Refund\Refund;
 use Hardcastle\LedgerDirect\Core\Refund\RefundChange;
 use Hardcastle\LedgerDirect\Core\Refund\RefundFinding;
 use Hardcastle\LedgerDirect\Core\Refund\RefundRefusedException;
+use Hardcastle\LedgerDirect\Core\Refund\RefundRequest;
 use Hardcastle\LedgerDirect\Core\Testing\InMemoryCache;
 use Hardcastle\LedgerDirect\Core\Testing\InMemoryRefundRepository;
 use Hardcastle\LedgerDirect\Core\Testing\InMemoryXrplTransactionRepository;
@@ -30,6 +31,7 @@ use Hardcastle\LedgerDirect\Service\RefundNotifier;
 use Hardcastle\LedgerDirect\Tests\Mock\Http\StubHttpClient;
 use Hardcastle\LedgerDirect\Tests\Mock\Refunds;
 use Magento\Framework\App\DeploymentConfig;
+use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -64,6 +66,11 @@ class RefundFacadeTest extends TestCase
 
     /** @var array<int, PaymentIntent> the payment record of each order the facade may read */
     private array $orders = [];
+
+    /** @var string[] the order lock taken and let go, with the node requests made by then */
+    private array $locks = [];
+
+    private bool $lockFree = true;
 
     protected function setUp(): void
     {
@@ -218,6 +225,48 @@ class RefundFacadeTest extends TestCase
 
         $this->assertSame([['XRPL', self::$merchant, 'testnet', false]], $this->syncs);
         $this->assertSame([], $this->told);
+    }
+
+    /**
+     * LD-0095: a settlement asks whether a refund holds the order and then invoices it; a refund
+     * stored between the two would not hold it. The core asks the node while it creates, so the
+     * requests made between taking the lock and letting it go show where it ran; a refusal lets
+     * the lock go too.
+     */
+    public function testARefundIsCreatedUnderItsOrdersSettlementLock(): void
+    {
+        $this->paid('A', '1500000');
+        $this->http = new StubHttpClient(2.5, [], 503);
+
+        try {
+            $this->facade()->create($this->orderRefundRequest());
+            $this->fail('With the node down the refund is refused.');
+        } catch (RefundRefusedException $refused) {
+            $this->assertTrue($refused->has('ledger_unavailable'));
+        }
+
+        $this->assertCount(2, $this->locks);
+        $this->assertSame('lock ledger_direct_settle_42 30, 0 asked', $this->locks[0]);
+        $this->assertMatchesRegularExpression('/^unlock ledger_direct_settle_42, [1-9]\d* asked$/', $this->locks[1]);
+    }
+
+    public function testALockStillHeldAfterTheWaitIsLoggedAndTheRefundCreatedAllTheSame(): void
+    {
+        $this->paid('A', '1500000');
+        $this->http = new StubHttpClient(2.5, [], 503);
+        $this->lockFree = false;
+
+        try {
+            $this->facade()->create($this->orderRefundRequest());
+        } catch (RefundRefusedException $refused) {
+            $this->assertTrue($refused->has('ledger_unavailable'), 'the core was asked');
+        }
+
+        $this->assertSame(['lock ledger_direct_settle_42 30, 0 asked'], $this->locks, 'nothing to let go');
+        $this->assertContains(
+            'LedgerDirect: a refund is stored while its order\'s settlement lock is held',
+            array_column($this->logger->records(), 'message')
+        );
     }
 
     public function testARefundIsFoundOnEitherChainByItsExactId(): void
@@ -416,7 +465,19 @@ class RefundFacadeTest extends TestCase
             return $refund->isExecuted() ? $refund->booked(1_800_000_300, 'booked') : $refund;
         });
 
-        return new RefundFacade($services, $orderPayments, $notifier, new Explorer(), $this->logger, $booking);
+        $lockManager = $this->createStub(LockManagerInterface::class);
+        $lockManager->method('lock')->willReturnCallback(function (string $name, int $timeout): bool {
+            $this->locks[] = sprintf('lock %s %d, %d asked', $name, $timeout, count($this->http->requestedUris));
+
+            return $this->lockFree;
+        });
+        $lockManager->method('unlock')->willReturnCallback(function (string $name): bool {
+            $this->locks[] = sprintf('unlock %s, %d asked', $name, count($this->http->requestedUris));
+
+            return true;
+        });
+
+        return new RefundFacade($services, $orderPayments, $notifier, new Explorer(), $this->logger, $booking, $lockManager);
     }
 
     /**
@@ -438,6 +499,20 @@ class RefundFacadeTest extends TestCase
             meta: ['TransactionResult' => $result, 'delivered_amount' => $delivered],
             tx: ['TransactionType' => 'Payment', 'Account' => self::$customer, 'Destination' => self::$merchant],
         )]);
+    }
+
+    private function orderRefundRequest(): RefundRequest
+    {
+        $order = $this->createStub(OrderInterface::class);
+        $order->method('getEntityId')->willReturn('42');
+        $order->method('getGrandTotal')->willReturn('12.5');
+
+        return $this->facade()->request($order, self::intent(), 'admin', [
+            'sourceHash' => str_repeat('A', 64),
+            'purpose' => Refund::PURPOSE_ORDER_REFUND,
+            'amount' => '1',
+            'ownWalletConfirmed' => true,
+        ]);
     }
 
     private static function intent(): PaymentIntent

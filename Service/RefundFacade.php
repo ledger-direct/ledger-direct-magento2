@@ -20,6 +20,7 @@ use Hardcastle\LedgerDirect\Core\Xrpl\RefundService;
 use Hardcastle\LedgerDirect\Model\Explorer;
 use Hardcastle\LedgerDirect\Model\RefundServices;
 use InvalidArgumentException;
+use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use Psr\Log\LoggerInterface;
 use Throwable;
@@ -64,6 +65,11 @@ class RefundFacade
     private const LEDGER_EPOCH_OFFSET = 946684800;
 
     /**
+     * Seconds creating a refund waits for its order's settlement lock
+     */
+    private const ORDER_LOCK_SECONDS = 30;
+
+    /**
      * @var RefundServices
      */
     private RefundServices $refundServices;
@@ -94,12 +100,18 @@ class RefundFacade
     private RefundBooking $booking;
 
     /**
+     * @var LockManagerInterface
+     */
+    private LockManagerInterface $lockManager;
+
+    /**
      * @param RefundServices $refundServices
      * @param OrderPaymentService $orderPayments
      * @param RefundNotifier $notifier
      * @param Explorer $explorer
      * @param LoggerInterface $logger
      * @param RefundBooking $booking
+     * @param LockManagerInterface $lockManager
      */
     public function __construct(
         RefundServices $refundServices,
@@ -107,7 +119,8 @@ class RefundFacade
         RefundNotifier $notifier,
         Explorer $explorer,
         LoggerInterface $logger,
-        RefundBooking $booking
+        RefundBooking $booking,
+        LockManagerInterface $lockManager
     ) {
         $this->refundServices = $refundServices;
         $this->orderPayments = $orderPayments;
@@ -115,6 +128,7 @@ class RefundFacade
         $this->explorer = $explorer;
         $this->logger = $logger;
         $this->booking = $booking;
+        $this->lockManager = $lockManager;
     }
 
     /**
@@ -260,6 +274,11 @@ class RefundFacade
      * what is missing, in the ledger it arrived in. One that goes to a destination a user entered
      * is made known to everybody who may edit orders.
      *
+     * Stored under the order's settlement lock (LD-0095): a settlement asks whether a refund holds
+     * the order and then invoices it, and a refund stored between the two would not hold it. The
+     * lock is waited for; a settlement or booking holds it for moments. Still held after that, it
+     * is logged and the refund is stored all the same.
+     *
      * @param RefundRequest $request
      * @return Refund
      * @throws RefundRefusedException with the core's reasons
@@ -270,7 +289,22 @@ class RefundFacade
 
         $this->orderPayments->syncAccount($intent->chain, $intent->destinationAccount, $intent->network, false);
 
-        $refund = $this->service($intent->chain)->create($request);
+        $lock = OrderSettlementService::LOCK_PREFIX . $request->platformReference;
+        $locked = $this->lockManager->lock($lock, self::ORDER_LOCK_SECONDS);
+
+        if (!$locked) {
+            $this->logger->warning('LedgerDirect: a refund is stored while its order\'s settlement lock is held', [
+                'order' => $request->platformReference,
+            ]);
+        }
+
+        try {
+            $refund = $this->service($intent->chain)->create($request);
+        } finally {
+            if ($locked) {
+                $this->lockManager->unlock($lock);
+            }
+        }
 
         $this->notifier->destinationEntered($refund);
 

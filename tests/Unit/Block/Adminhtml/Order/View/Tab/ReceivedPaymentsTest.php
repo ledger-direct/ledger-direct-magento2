@@ -38,6 +38,7 @@ use Magento\Framework\App\RequestInterface;
 use Magento\Framework\AuthorizationInterface;
 use Magento\Framework\Data\Form\FormKey;
 use Magento\Framework\Escaper;
+use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
 use Magento\Framework\Translate\InlineInterface;
 use Magento\Framework\View\Element\Template\Context;
@@ -401,7 +402,10 @@ class ReceivedPaymentsTest extends TestCase
             $throttles
         );
 
-        return new RefundFacade($services, $orderPayments, $this->createStub(RefundNotifier::class), new Explorer(), $logger, $this->createStub(RefundBooking::class));
+        return new RefundFacade($services, $orderPayments, $this->createStub(RefundNotifier::class), new Explorer(), $logger,
+            $this->createStub(RefundBooking::class),
+            $this->createStub(LockManagerInterface::class)
+        );
     }
 
     /**
