@@ -312,6 +312,42 @@ class SettlePendingOrdersTest extends TestCase
         $this->assertNotNull($fine);
     }
 
+    public function testAnAccountWhoseSyncBreaksLetsTheOthersAndTheSettlementRun(): void
+    {
+        $this->givenPendingOrder($this->intent('rBroken', 'testnet'));
+        $fine = $this->givenPendingOrder($this->intent('rMerchant', 'testnet'));
+
+        $synced = [];
+        $this->orderPaymentService->method('syncLedger')
+            ->willReturnCallback(function (string $chain, string $account) use (&$synced): void {
+                if ($account === 'rBroken') {
+                    throw new \TypeError('not an Exception');
+                }
+                $synced[] = $account;
+            });
+        $matched = [];
+        $this->orderPaymentService->method('matchOrder')->willReturnCallback(function (Order $order) use (&$matched) {
+            $matched[] = $order;
+
+            return null;
+        });
+        $this->logger->expects($this->once())->method('error')
+            ->with('LedgerDirect: ledger sync failed, matching against stored transactions', $this->callback(
+                static fn (array $context): bool => $context['destination_account'] === 'rBroken'
+            ));
+        $logged = [];
+        $this->logger->method('info')->willReturnCallback(function (string $message) use (&$logged): void {
+            $logged[] = $message;
+        });
+
+        $this->cron->execute();
+
+        $this->assertSame(['rMerchant'], $synced);
+        $this->assertCount(2, $matched, 'both orders match against what is stored');
+        $this->assertContains($fine, $matched);
+        $this->assertContains('LedgerDirect: scheduled settlement run', $logged);
+    }
+
     /**
      * @param PaymentIntent|\Throwable|null $intent what readPaymentIntent() returns or throws
      */

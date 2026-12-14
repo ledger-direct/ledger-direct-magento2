@@ -167,7 +167,17 @@ class SettlePendingOrders
         }
 
         foreach ($accounts as [$chain, $account, $network]) {
-            $this->orderPaymentService->syncLedger($chain, $account, $network, false);
+            try {
+                $this->orderPaymentService->syncLedger($chain, $account, $network, false);
+            } catch (Throwable $exception) {
+                // One account must not stop the others or the settlement: its orders match what is stored.
+                $this->logger->error('LedgerDirect: ledger sync failed, matching against stored transactions', [
+                    'chain' => $chain,
+                    'destination_account' => $account,
+                    'network' => $network,
+                    'exception' => $exception->getMessage(),
+                ]);
+            }
         }
 
         try {
