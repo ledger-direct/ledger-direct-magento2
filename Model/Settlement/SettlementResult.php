@@ -22,6 +22,12 @@ class SettlementResult
     public const IN_PROGRESS = 'in_progress';
 
     /**
+     * Enough arrived, but a refund of the order's money holds the order, or its refunds could not
+     * be read: it is not invoiced (LD-0095)
+     */
+    public const HELD = 'held';
+
+    /**
      * @var string
      */
     private string $status;

@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace Hardcastle\LedgerDirect\Tests\Unit\Service;
 
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
+use Hardcastle\LedgerDirect\Core\Payment\PaymentStatus;
 use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Model\Settlement\SettlementResult;
 use Hardcastle\LedgerDirect\Service\OrderSettlementService;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use Magento\Framework\DB\Transaction;
 use Magento\Framework\DB\TransactionFactory;
 use Magento\Framework\Lock\LockManagerInterface;
@@ -52,6 +54,9 @@ class OrderSettlementServiceTest extends TestCase
     /** @var Order|MockObject the order as the database has it */
     private $currentOrder;
 
+    /** @var RefundHold|MockObject */
+    private $refundHold;
+
     protected function setUp(): void
     {
         $this->invoiceService = $this->createMock(InvoiceService::class);
@@ -64,6 +69,7 @@ class OrderSettlementServiceTest extends TestCase
         $this->logger = $this->createMock(LoggerInterface::class);
 
         $this->orderResource = $this->createMock(OrderResource::class);
+        $this->refundHold = $this->createMock(RefundHold::class);
         $lockManager = $this->createMock(LockManagerInterface::class);
         $lockManager->method('lock')->willReturn(true);
         $this->service = $this->serviceWith($lockManager);
@@ -84,7 +90,8 @@ class OrderSettlementServiceTest extends TestCase
             $this->logger,
             $lockManager,
             $orderFactory,
-            $this->orderResource
+            $this->orderResource,
+            $this->refundHold
         );
     }
 
@@ -307,6 +314,74 @@ class OrderSettlementServiceTest extends TestCase
         $result = $this->service->settle($order, $this->xrpIntent(100.0)->withFulfillment('HASH', 100.0));
 
         $this->assertTrue($result->isSettled());
+    }
+
+    /**
+     * LD-0095, the deferred #125 finding: 60 of 100 paid, 60 refunded, 40 arriving. The sum still
+     * counts what went back, so it reaches 100, and the order must not be invoiced. The payment is
+     * logged once and its hash stored, with no history line of the plugin's own.
+     */
+    public function testAPaymentThatCompletesAPartlyRefundedOrderDoesNotInvoiceIt(): void
+    {
+        $order = $this->givenOrder(canInvoice: true, lastTransId: 'FIRST');
+        $this->refundHold->expects($this->once())->method('holdOn')->with($this->anything(), 42)
+            ->willReturn(PaymentStatus::HOLD_EXECUTED);
+        $this->invoiceService->expects($this->never())->method('prepareInvoice');
+        $this->orderSender->expects($this->never())->method('send');
+        $order->expects($this->never())->method('setStatus');
+        $order->expects($this->never())->method('addCommentToStatusHistory');
+        $order->getPayment()->expects($this->once())->method('setLastTransId')->with('SECOND');
+        $order->expects($this->once())->method('save');
+        $this->logger->expects($this->once())->method('notice')
+            ->with($this->stringContains('refund holds it'), $this->callback(static fn (array $c): bool => $c['refund'] === 'executed'));
+
+        // The sync stores the sum of what arrived and the newest hash.
+        $result = $this->service->settle($order, $this->xrpIntent(100.0)->withFulfillment('SECOND', 100.0));
+
+        $this->assertSame(SettlementResult::HELD, $result->getStatus());
+        $this->assertFalse($result->isSettled());
+    }
+
+    public function testAHeldPaymentIsLoggedOnlyOnce(): void
+    {
+        $order = $this->givenOrder(canInvoice: true, lastTransId: 'HASH');
+        $this->refundHold->method('holdOn')->willReturn(PaymentStatus::HOLD_OPEN);
+        $order->expects($this->never())->method('save');
+        $this->logger->expects($this->never())->method('notice');
+
+        $result = $this->service->settle($order, $this->xrpIntent(100.0)->withFulfillment('HASH', 100.0));
+
+        $this->assertSame(SettlementResult::HELD, $result->getStatus());
+    }
+
+    /**
+     * LD-0095 OP3: a refund table that cannot be read sets nothing to paid, on every look
+     */
+    public function testAnUnreadableRefundTableSetsNothingToPaid(): void
+    {
+        $order = $this->givenOrder(canInvoice: true);
+        $this->refundHold->method('holdOn')->willThrowException(new \RuntimeException('table gone'));
+        $this->invoiceService->expects($this->never())->method('prepareInvoice');
+        $order->expects($this->never())->method('save');
+        $this->logger->expects($this->once())->method('error')->with($this->stringContains('not set to paid'));
+
+        $result = $this->service->settle($order, $this->xrpIntent(100.0)->withFulfillment('HASH', 100.0));
+
+        $this->assertSame(SettlementResult::HELD, $result->getStatus());
+    }
+
+    /**
+     * Only "paid" is held back: a partial payment is recorded as always, without asking
+     */
+    public function testAPartialPaymentIsRecordedWithoutAskingForAHold(): void
+    {
+        $order = $this->givenOrder(canInvoice: true);
+        $this->refundHold->expects($this->never())->method('holdOn');
+        $order->method('setStatus')->willReturnSelf();
+
+        $result = $this->service->settle($order, $this->xrpIntent(26.75411)->withFulfillment('HASH', 0.84));
+
+        $this->assertSame(SettlementResult::UNDERPAID, $result->getStatus());
     }
 
     /**

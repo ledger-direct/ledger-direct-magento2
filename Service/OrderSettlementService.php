@@ -16,6 +16,7 @@ use Magento\Sales\Model\OrderFactory;
 use Magento\Sales\Model\ResourceModel\Order as OrderResource;
 use Magento\Sales\Model\Service\InvoiceService;
 use Psr\Log\LoggerInterface;
+use Throwable;
 
 /**
  * Turns a matched ledger payment into a paid Magento order.
@@ -29,6 +30,10 @@ use Psr\Log\LoggerInterface;
  * The decision whether the delivered amount is enough is the core's {@see SettlementPolicy},
  * so every LedgerDirect plugin calls an order paid under the same conditions; this service
  * acts on that decision.
+ *
+ * No payment makes an order paid while a refund of its money holds it (LD-0095): the sum a
+ * payment settles with still counts what went back, so 60 of 100 paid, 60 refunded and 40
+ * arriving would add up to 100. The merchant decides then.
  */
 class OrderSettlementService
 {
@@ -42,7 +47,11 @@ class OrderSettlementService
      */
     public const PAYMENT_INCOMPLETE_STATUS = 'ledger_direct_payment_incomplete';
 
-    private const LOCK_PREFIX = 'ledger_direct_settle_';
+    /**
+     * The lock of one order's settlement, followed by the order's id; work that must not overlap a
+     * settlement takes the same one
+     */
+    public const LOCK_PREFIX = 'ledger_direct_settle_';
 
     /**
      * @var SettlementPolicy
@@ -90,6 +99,11 @@ class OrderSettlementService
     private OrderResource $orderResource;
 
     /**
+     * @var RefundHold
+     */
+    private RefundHold $refundHold;
+
+    /**
      * @param SettlementPolicy $settlementPolicy
      * @param InvoiceService $invoiceService
      * @param TransactionFactory $transactionFactory
@@ -99,6 +113,8 @@ class OrderSettlementService
      * @param LockManagerInterface $lockManager
      * @param OrderFactory $orderFactory
      * @param OrderResource $orderResource
+     * @param RefundHold $refundHold
+     * @SuppressWarnings(PHPMD.ExcessiveParameterList)
      */
     public function __construct(
         SettlementPolicy $settlementPolicy,
@@ -109,7 +125,8 @@ class OrderSettlementService
         LoggerInterface $logger,
         LockManagerInterface $lockManager,
         OrderFactory $orderFactory,
-        OrderResource $orderResource
+        OrderResource $orderResource,
+        RefundHold $refundHold
     ) {
         $this->settlementPolicy = $settlementPolicy;
         $this->invoiceService = $invoiceService;
@@ -120,6 +137,7 @@ class OrderSettlementService
         $this->lockManager = $lockManager;
         $this->orderFactory = $orderFactory;
         $this->orderResource = $orderResource;
+        $this->refundHold = $refundHold;
     }
 
     /**
@@ -202,6 +220,10 @@ class OrderSettlementService
             return new SettlementResult(SettlementResult::UNDERPAID, $paid, $requested);
         }
 
+        if ($this->isHeld($order, $intent)) {
+            return new SettlementResult(SettlementResult::HELD, $paid, $requested);
+        }
+
         $this->invoice($order, $intent, $paid);
 
         return new SettlementResult(SettlementResult::SETTLED, $paid, $requested);
@@ -251,6 +273,53 @@ class OrderSettlementService
         $order->setStatus(self::PAYMENT_INCOMPLETE_STATUS);
         $order->addCommentToStatusHistory($comment, self::PAYMENT_INCOMPLETE_STATUS);
         $order->save();
+    }
+
+    /**
+     * Whether a refund keeps this payment from making the order paid
+     *
+     * Asked only where "paid" would be set: a partial payment, one in the wrong asset and one on
+     * an order that can no longer be paid are recorded as always (LD-0095). A refund table that
+     * cannot be read sets nothing to paid either, not on a guess, and says so on every look; the
+     * first look that can read it again invoices the order or holds it.
+     *
+     * A held payment is logged once, not on every run of the cron: its hash goes to the payment's
+     * last transaction id, as a partial payment's does, and later looks at it return quietly. The
+     * first look after the refund is withdrawn invoices the order.
+     *
+     * @param Order $order
+     * @param PaymentIntent $intent a settled intent
+     * @return bool
+     */
+    private function isHeld(Order $order, PaymentIntent $intent): bool
+    {
+        try {
+            $hold = $this->refundHold->holdOn($intent, (int) $order->getEntityId());
+        } catch (Throwable $error) {
+            $this->logger->error('LedgerDirect: the refunds of an order could not be read, it is not set to paid', [
+                'order' => $order->getIncrementId(),
+                'hash' => $intent->hash,
+                'exception' => $error->getMessage(),
+            ]);
+
+            return true;
+        }
+
+        if ($hold === null) {
+            return false;
+        }
+
+        if (!$this->alreadyRecorded($order, $intent)) {
+            $this->logger->notice('LedgerDirect: a payment does not set the order paid while a refund holds it', [
+                'order' => $order->getIncrementId(),
+                'refund' => $hold,
+                'hash' => $intent->hash,
+            ]);
+            $order->getPayment()->setLastTransId($intent->hash);
+            $order->save();
+        }
+
+        return true;
     }
 
     /**
