@@ -132,6 +132,93 @@ class RefundBookingTest extends TestCase
     }
 
     /**
+     * Plan D7: a full refund credits what is left even when it is worth more, here 44 XRP of a
+     * 40 XRP (100.00 EUR) order the customer overpaid, worth 110.00
+     */
+    public function testAFullRefundWorthMoreThanWhatIsLeftCreditsWhatIsLeft(): void
+    {
+        $this->order['can_ship'] = false;
+        $this->paid('44');
+
+        $booked = $this->book($this->executed(1, '44'));
+
+        $this->assertSame('credit memo 000000001, state closed', $booked->bookingNote);
+        $this->assertSame('100.00', $this->creditmemos[0]['adjustment_positive']);
+    }
+
+    public function testAFullRefundAfterACreditMemoByHandCreditsWhatIsLeft(): void
+    {
+        $this->order = ['can_ship' => false, 'base_total_refunded' => '30.0000'] + $this->order;
+
+        $booked = $this->book($this->executed(1, '40'));
+
+        $this->assertSame('credit memo 000000001, state closed', $booked->bookingNote);
+        $this->assertSame('70.00', $this->creditmemos[0]['adjustment_positive']);
+    }
+
+    public function testAFullRefundWithNothingLeftIsBookedUnchanged(): void
+    {
+        $this->order['base_total_refunded'] = '100.0000';
+
+        $booked = $this->book($this->executed(1, '40'));
+
+        $this->assertSame(RefundBooking::NOTE_NOTHING_LEFT, $booked->bookingNote, 'closed instead once Magento closed it');
+        $this->assertSame([], $this->creditmemos);
+    }
+
+    /**
+     * The core's deviation `amount` on a full refund: asked 30 XRP, delivered all 40, worth
+     * 100.00 with 90.00 left after a credit memo by hand
+     */
+    public function testAFullExecutionThatDeliveredMoreThanAskedCreditsWhatIsLeft(): void
+    {
+        $this->order['base_total_refunded'] = '10.0000';
+
+        $booked = $this->book($this->executed(1, '30', deliveredInstead: '40'));
+
+        $this->assertSame('credit memo 000000001, state processing, order can still ship', $booked->bookingNote);
+        $this->assertSame('90.00', $this->creditmemos[0]['adjustment_positive']);
+    }
+
+    public function testAPartialExecutionThatDeliveredMoreThanAskedCreditsWhatItDelivered(): void
+    {
+        $booked = $this->book($this->executed(1, '10', deliveredInstead: '12'));
+
+        $this->assertSame('credit memo 000000001, partial, state processing', $booked->bookingNote);
+        $this->assertSame('30.00', $this->creditmemos[0]['adjustment_positive'], '12 / 40 * 100');
+    }
+
+    public function testAPartialExecutionWorthMoreThanWhatIsLeftIsBookedUnchanged(): void
+    {
+        $this->order['base_total_refunded'] = '80.0000';
+
+        $booked = $this->book($this->executed(1, '10', deliveredInstead: '12'));
+
+        $this->assertSame('state unchanged, 20.00 EUR left to credit, 30.00 EUR refunded', $booked->bookingNote);
+        $this->assertSame([], $this->creditmemos);
+    }
+
+    /**
+     * Two order refunds of 24 and 16 XRP, both executed before either is booked: the core says
+     * full for both, yet the first credits its own value and the last what is left, so each credit
+     * memo matches its transaction
+     */
+    public function testOfTwoExecutionsBookedInOnePassTheLastCreditsWhatIsLeft(): void
+    {
+        $this->order['can_ship'] = false;
+        $first = $this->executed(1, '24');
+        $second = $this->executed(2, '16');
+
+        $notes = [$this->book($first)->bookingNote, $this->book($second)->bookingNote];
+
+        $this->assertSame(['credit memo 000000001, partial, state processing', 'credit memo 000000002, state closed'], $notes);
+        $this->assertSame(
+            [[self::hash(1), '60.00'], [self::hash(2), '40.00']],
+            array_map(static fn (array $m): array => [$m['transaction_id'], $m['adjustment_positive']], $this->creditmemos)
+        );
+    }
+
+    /**
      * Plan D8: what the tokens delivered are worth at the order's own rate, rounded down
      */
     public function testAPartialRefundCreditsItsValueInTheOrdersCurrencyRoundedDown(): void
@@ -659,6 +746,20 @@ class RefundBookingTest extends TestCase
         $this->refunds->insert($refund);
 
         return $refund;
+    }
+
+    /**
+     * The source payment as the only one, delivering this many XRP
+     */
+    private function paid(string $xrp): void
+    {
+        $this->payments = new InMemoryXrplTransactionRepository();
+        $this->payments->saveTransactions([new XrplTransaction(
+            network: 'testnet', ledgerIndex: '22474990', hash: self::SOURCE, ctid: 'C0000FA000010001',
+            account: self::$customer, destination: self::$merchant, destinationTag: 7, date: 848500511,
+            meta: ['TransactionResult' => 'tesSUCCESS', 'delivered_amount' => (string) ((int) $xrp * 1_000_000)],
+            tx: ['TransactionType' => 'Payment', 'Account' => self::$customer, 'Destination' => self::$merchant],
+        )]);
     }
 
     private function service(): \Hardcastle\LedgerDirect\Core\Xrpl\RefundService

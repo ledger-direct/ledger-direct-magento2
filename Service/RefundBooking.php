@@ -35,12 +35,16 @@ use Throwable;
  * - **Only a refund of the order's money credits the order.** Returning a surplus or a wrong token
  *   leaves it alone; the copy is written for every purpose.
  * - **Full or partial is the core's answer,** in tokens. A full refund credits what is left of the
- *   order, a partial one its value in the order's currency (plan D7, D8). The credit memo is over
- *   that amount only: no item, no shipping, nothing back to stock. Magento sets the state; the
- *   order stays processing while it can still ship.
+ *   order, whatever it is worth (plan D7): it can be worth more when the customer paid more than
+ *   was asked or part was credited by hand. A partial one credits its value in the order's
+ *   currency (plan D8). While another executed refund of the order's money waits for its booking,
+ *   a full one credits its own value too, and the last one booked what is left: each credit memo
+ *   matches its transaction. The credit memo is over that amount only: no item, no shipping,
+ *   nothing back to stock. Magento sets the state; the order stays processing while it can still
+ *   ship.
  * - **Magento decides whether it can credit**, and what it would refuse is checked first: a
- *   canceled, closed or never invoiced order, or less left to credit than was refunded, books the
- *   refund with the state left as it is, noted once on the refund.
+ *   canceled, closed or never invoiced order, nothing left, or less left than a partial refund's
+ *   value, books the refund with the state left as it is, noted once on the refund.
  * - **What cannot be booked for good is ended, not repeated:** an order that is gone, a payment
  *   record that cannot be read or is on another chain, a refund the order's payments do not show.
  *   The note and the log say so. Anything else that fails gives the claim back, and the next run
@@ -78,10 +82,10 @@ class RefundBooking
     /** Magento refuses a credit memo in this state (on hold, payment review); followed by it. */
     public const NOTE_NO_CREDIT_MEMO = 'state unchanged, no credit memo in state ';
 
-    /** The refund is worth less than the smallest amount Magento books. */
+    /** Less than the smallest amount Magento books is to be credited. */
     public const NOTE_TOO_SMALL = 'state unchanged, less than 0.01 to credit';
 
-    /** Less is left to credit than the refund is worth: the rest, then the refund's value. */
+    /** Less is left to credit than a partial refund is worth: the rest, then the refund's value. */
     public const NOTE_SHORT = 'state unchanged, %s left to credit, %s refunded';
 
     /**
@@ -313,9 +317,9 @@ class RefundBooking
         }
 
         // In tokens, against what counted for the order: the order's value can change after the payment.
-        $refunded = $refunds->overview($intent)->orderRefundState;
+        $overview = $refunds->overview($intent);
 
-        if ($refunded === PaymentOverview::ORDER_REFUND_NONE) {
+        if ($overview->orderRefundState === PaymentOverview::ORDER_REFUND_NONE) {
             $this->logger->error('LedgerDirect: executed refund that the order\'s payments do not show', [
                 'refund' => $refund->id,
                 'order' => $order->getIncrementId(),
@@ -324,12 +328,13 @@ class RefundBooking
             return self::NOTE_NOT_COUNTED;
         }
 
-        $full = $refunded === PaymentOverview::ORDER_REFUND_FULL;
+        $last = $overview->orderRefundState === PaymentOverview::ORDER_REFUND_FULL
+            && !$this->othersAwaitBooking($overview, $refund);
         $made = $this->creditmemoOf($order, (string) $refund->executedHash);
 
         if ($made !== null) {
             // An earlier try made it and failed after; the claim came back.
-            return $this->creditmemoNote($made, (int) $order->getEntityId(), $full);
+            return $this->creditmemoNote($made, (int) $order->getEntityId(), $last);
         }
 
         $unchanged = $this->whyNoCreditmemo($order);
@@ -338,26 +343,57 @@ class RefundBooking
             return $unchanged;
         }
 
-        $value = $this->valueOf($refund, $intent, $order);
-        $base = $this->inBase($value, $order);
         $left = $this->decimal($order->getBaseTotalPaid())->minus($this->decimal($order->getBaseTotalRefunded()))
             ->toScale(self::SCALE, $this->down());
+        $amount = $left;
 
-        if (!$base->isPositive()) {
+        if (!$last) {
+            $value = $this->valueOf($refund, $intent, $order);
+            $amount = $this->inBase($value, $order);
+
+            if ($left->isLessThan($amount)) {
+                return sprintf(
+                    self::NOTE_SHORT,
+                    $left . ' ' . $order->getBaseCurrencyCode(),
+                    $value . ' ' . $order->getOrderCurrencyCode()
+                );
+            }
+        }
+
+        if (!$amount->isPositive()) {
             return self::NOTE_TOO_SMALL;
         }
 
-        if ($left->isLessThan($base)) {
-            return sprintf(
-                self::NOTE_SHORT,
-                $left . ' ' . $order->getBaseCurrencyCode(),
-                $value . ' ' . $order->getOrderCurrencyCode()
-            );
+        $creditmemo = $this->creditmemoFor($order, $refund, $amount);
+
+        return $this->creditmemoNote($creditmemo, (int) $order->getEntityId(), $last);
+    }
+
+    /**
+     * Whether another executed refund of the order's money still waits for its booking
+     *
+     * Read from the overview that said full: it counts the same refunds. An order's refunds are
+     * booked one at a time under its lock, so the last one sees none waiting.
+     *
+     * @param PaymentOverview $overview
+     * @param Refund $refund
+     * @return bool
+     */
+    private function othersAwaitBooking(PaymentOverview $overview, Refund $refund): bool
+    {
+        foreach ($overview->payments as $payment) {
+            foreach ($payment->inQuotedAsset ? $payment->refunds : [] as $other) {
+                if ($other->id !== $refund->id
+                    && $other->purpose === Refund::PURPOSE_ORDER_REFUND
+                    && $other->isExecuted()
+                    && !$other->isBooked()
+                ) {
+                    return true;
+                }
+            }
         }
 
-        $creditmemo = $this->creditmemoFor($order, $refund, $full ? $left : $base);
-
-        return $this->creditmemoNote($creditmemo, (int) $order->getEntityId(), $full);
+        return false;
     }
 
     /**
