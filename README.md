@@ -93,9 +93,11 @@ An order is credited only from the ledger's `delivered_amount`, only when what a
 requested amount (XRP within 0.15 %, a stablecoin at least the quoted value), and — for stablecoins —
 only when the currency and issuer match: the core's `SettlementPolicy`. Several payments in the
 quoted asset add up, so a customer who sent too little can send the rest. Anything else stays open,
-and the payment page says why: it shows one of five states — waiting, expired, partial payment (with
-the outstanding amount), wrong token (with the full amount still due), or paid — and updates in
-place while the customer watches, without reloading.
+and the payment page says why: it shows one of six states — waiting, expired, partial payment (with
+the outstanding amount), wrong token (with the full amount still due), paid, or refund — and updates in
+place while the customer watches, without reloading. While a refund of the order's money is open or
+paid out, no payment sets the order to paid, and the page only says so: nothing to pay with, no new
+amount.
 
 Once a payment settles the order, the module creates an offline-captured invoice, moves the order
 to the method's *settled status* (`processing` by default) and sends the order and invoice emails.

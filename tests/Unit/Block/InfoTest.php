@@ -5,8 +5,10 @@ namespace Hardcastle\LedgerDirect\Tests\Unit\Block;
 
 use Hardcastle\LedgerDirect\Block\Info;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
+use Hardcastle\LedgerDirect\Core\Payment\PaymentStatus;
 use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use InvalidArgumentException;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
 use Magento\Framework\TestFramework\Unit\Helper\ObjectManager;
@@ -27,17 +29,22 @@ class InfoTest extends TestCase
 
     private Info $block;
 
+    /** @var RefundHold|MockObject */
+    private $refundHold;
+
     protected function setUp(): void
     {
         $this->orderPaymentService = $this->createMock(OrderPaymentService::class);
         $localeDate = $this->createMock(TimezoneInterface::class);
         $localeDate->method('formatDateTime')->willReturn('Sep 16, 2026, 4:23:08 PM');
+        $this->refundHold = $this->createMock(RefundHold::class);
 
         $this->block = (new ObjectManager($this))->getObject(Info::class, [
             'orderPaymentService' => $this->orderPaymentService,
             'settlementPolicy' => new SettlementPolicy(),
             'localeDate' => $localeDate,
             'explorer' => new Explorer(),
+            'refundHold' => $this->refundHold,
             'data' => ['is_secure_mode' => false],
         ]);
     }
@@ -168,9 +175,45 @@ class InfoTest extends TestCase
         $this->assertSame('0123456789ABCDEF0123456789ABCDEF01234567', $this->block->currencyName('0123456789ABCDEF0123456789ABCDEF01234567'));
     }
 
+    /**
+     * LD-0096: the same rows, the status is the refund, and nothing is called outstanding
+     */
+    public function testAHeldOrderShowsTheRefundAndNothingOutstanding(): void
+    {
+        $this->givenIntent($this->xrpIntent(expiry: time() + 300)->withFulfillment('HASH', 2.36, 'CTID'));
+        $this->refundHold->method('shown')->with($this->anything(), 42)
+            ->willReturnOnConsecutiveCalls(PaymentStatus::HOLD_OPEN, PaymentStatus::HOLD_EXECUTED);
+
+        $open = $this->block->getSpecificInformation();
+
+        $this->assertSame('Refund in progress', $open['Payment status']);
+        $this->assertSame('2.36 XRP', $open['Amount received']);
+        $this->assertArrayNotHasKey('Amount outstanding', $open);
+        $this->assertSame('Refunded', $this->freshBlock()->getSpecificInformation()['Payment status']);
+    }
+
+    /**
+     * Another block for the same payment: a block keeps the rows it built
+     */
+    private function freshBlock(): Info
+    {
+        $block = (new ObjectManager($this))->getObject(Info::class, [
+            'orderPaymentService' => $this->orderPaymentService,
+            'settlementPolicy' => new SettlementPolicy(),
+            'localeDate' => $this->createMock(TimezoneInterface::class),
+            'explorer' => new Explorer(),
+            'refundHold' => $this->refundHold,
+            'data' => ['is_secure_mode' => false],
+        ]);
+        $block->setData('info', $this->block->getInfo());
+
+        return $block;
+    }
+
     private function givenIntent(?PaymentIntent $intent): void
     {
         $payment = $this->createMock(Payment::class);
+        $payment->method('getParentId')->willReturn(42);
         $this->block->setData('info', $payment);
         $this->orderPaymentService->method('readPaymentIntentOf')->with($payment)->willReturn($intent);
     }

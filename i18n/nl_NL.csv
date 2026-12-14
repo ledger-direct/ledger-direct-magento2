@@ -227,3 +227,8 @@
 "The open refunds could not all be looked for on the ledger. A refund paid already may still offer its payment request.","Niet alle openstaande terugbetalingen konden op de ledger worden gezocht. Een al betaalde terugbetaling kan haar betaalverzoek nog aanbieden."
 "No open refund of this order has been paid on the ledger yet.","Nog geen openstaande terugbetaling van deze bestelling is op de ledger betaald."
 "The open refunds were looked for moments ago. Try again in a moment.","De openstaande terugbetalingen zijn zojuist gezocht. Probeer het zo meteen opnieuw."
+"Refund in progress","Terugbetaling in behandeling"
+"Refunded","Terugbetaald"
+"LedgerDirect.paymentPage.refundNoticeTitle","Terugbetaling voor deze bestelling"
+"LedgerDirect.paymentPage.refundOpen","Voor deze bestelling wordt een terugbetaling verwerkt. Betaal niet opnieuw."
+"LedgerDirect.paymentPage.refundExecuted","Voor deze bestelling is een terugbetaling uitbetaald. Betaal niet opnieuw."

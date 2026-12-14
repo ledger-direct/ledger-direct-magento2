@@ -218,6 +218,25 @@ class PaymentPage implements ArgumentInterface
     }
 
     /**
+     * The notice in place of the payment page while a refund holds the order
+     *
+     * The frame of forUnavailable(), which of the two sentences applies and where the order is.
+     * No amount, account, tag or payment request: nothing on it can be paid.
+     *
+     * @param Template $block
+     * @return array<string, mixed>
+     */
+    public function forRefundNotice(Template $block): array
+    {
+        return $this->forUnavailable($block) + [
+            'hold' => $block->getData('refund_hold') === PaymentStatus::HOLD_EXECUTED
+                ? PaymentStatus::HOLD_EXECUTED
+                : PaymentStatus::HOLD_OPEN,
+            'order_url' => (string) $block->getData('order_url'),
+        ];
+    }
+
+    /**
      * The exchange rate as a plain decimal: at most six places, no trailing zeros, no exponent
      *
      * @param float $rate

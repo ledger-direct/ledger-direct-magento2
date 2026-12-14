@@ -12,10 +12,12 @@ use Hardcastle\LedgerDirect\Service\OrderAccess;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\OrderSettlementService;
 use Hardcastle\LedgerDirect\Service\PaymentRedirect;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Json;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Sales\Api\Data\OrderInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -41,6 +43,9 @@ class StatusTest extends TestCase
     /** @var PaymentRedirect|MockObject */
     private $paymentRedirect;
 
+    /** @var RefundHold|MockObject */
+    private $refundHold;
+
     /** @var OrderInterface|MockObject */
     private $order;
 
@@ -57,6 +62,8 @@ class StatusTest extends TestCase
         $this->settlementService = $this->createMock(OrderSettlementService::class);
         $this->paymentRedirect = $this->createMock(PaymentRedirect::class);
         $this->paymentRedirect->method('target')->willReturn('https://shop.test/sales/guest/view');
+        $this->paymentRedirect->method('paymentPage')->willReturn('https://shop.test/ledger-direct/payment/index/id/42/key/K');
+        $this->refundHold = $this->createMock(RefundHold::class);
 
         $this->order = $this->createMock(OrderInterface::class);
         $this->order->method('getEntityId')->willReturn(42);
@@ -85,7 +92,8 @@ class StatusTest extends TestCase
             $this->settlementService,
             new SettlementPolicy(),
             $this->paymentRedirect,
-            $this->createMock(LoggerInterface::class)
+            $this->createMock(LoggerInterface::class),
+            $this->refundHold
         );
     }
 
@@ -245,6 +253,57 @@ class StatusTest extends TestCase
 
         $this->assertSame(200, $this->httpStatus);
         $this->assertSame(PaymentStatus::WAITING, $this->payload['state']);
+    }
+
+    /**
+     * LD-0095: an order that still waits is synced all the same, so what arrives is stored; the
+     * answer is `refund` and sends the page to the payment page, which shows the notice
+     *
+     * @dataProvider holds
+     */
+    #[DataProvider('holds')]
+    public function testAHeldOrderThatStillWaitsIsSyncedAndSentToThePaymentPage(string $hold): void
+    {
+        $fulfilled = $this->xrpIntent(expiry: time() + 120)->withFulfillment('HASH', 50.0);
+        $this->givenAwaitingOrder($this->xrpIntent(expiry: time() + 120), syncReturns: $fulfilled);
+        $this->settlementService->expects($this->once())->method('settle')
+            ->willReturn(new SettlementResult(SettlementResult::HELD, '50', '50'));
+        $this->refundHold->method('shown')->with($fulfilled, 42)->willReturn($hold);
+
+        $this->controller->execute();
+
+        $this->assertSame(2, $this->payload['schema_version']);
+        $this->assertSame(PaymentStatus::REFUND, $this->payload['state']);
+        $this->assertSame($hold, $this->payload['refund']);
+        $this->assertNull($this->payload['shortfall']);
+        $this->assertSame('https://shop.test/ledger-direct/payment/index/id/42/key/K', $this->payload['redirect']);
+    }
+
+    /**
+     * LD-0096: the hold goes into every status answered, also for an order that no longer waits;
+     * that one moves on as every such order does (LD-0042)
+     */
+    public function testAHeldOrderThatNoLongerWaitsAnswersRefundAndMovesOn(): void
+    {
+        $this->orderAccess->method('authorisedOrder')->willReturn($this->order);
+        $this->orderPaymentService->method('readPaymentIntent')->willReturn($this->xrpIntent(expiry: time() + 120));
+        $this->orderPaymentService->method('isAwaitingPayment')->willReturn(false);
+        $this->orderPaymentService->method('isAwaitingPaymentById')->willReturn(false);
+        $this->refundHold->method('shown')->willReturn(PaymentStatus::HOLD_EXECUTED);
+
+        $this->controller->execute();
+
+        $this->assertSame(PaymentStatus::REFUND, $this->payload['state']);
+        $this->assertSame(PaymentStatus::HOLD_EXECUTED, $this->payload['refund']);
+        $this->assertSame('https://shop.test/sales/guest/view', $this->payload['redirect']);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function holds(): array
+    {
+        return ['open' => [PaymentStatus::HOLD_OPEN], 'executed' => [PaymentStatus::HOLD_EXECUTED]];
     }
 
     private function givenAwaitingOrder(PaymentIntent $stored, ?PaymentIntent $syncReturns, bool $awaitingAfterwards = true): void

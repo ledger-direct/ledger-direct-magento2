@@ -227,3 +227,8 @@
 "The open refunds could not all be looked for on the ledger. A refund paid already may still offer its payment request.","Die offenen Erstattungen konnten nicht alle im Ledger gesucht werden. Eine bereits bezahlte Erstattung bietet ihre Zahlungsanforderung möglicherweise noch an."
 "No open refund of this order has been paid on the ledger yet.","Noch keine offene Erstattung dieser Bestellung wurde im Ledger bezahlt."
 "The open refunds were looked for moments ago. Try again in a moment.","Die offenen Erstattungen wurden gerade erst gesucht. Versuchen Sie es gleich noch einmal."
+"Refund in progress","Erstattung in Bearbeitung"
+"Refunded","Erstattet"
+"LedgerDirect.paymentPage.refundNoticeTitle","Erstattung zu dieser Bestellung"
+"LedgerDirect.paymentPage.refundOpen","Für diese Bestellung wird eine Erstattung bearbeitet. Bitte nicht erneut zahlen."
+"LedgerDirect.paymentPage.refundExecuted","Für diese Bestellung wurde eine Erstattung ausgezahlt. Bitte nicht erneut zahlen."

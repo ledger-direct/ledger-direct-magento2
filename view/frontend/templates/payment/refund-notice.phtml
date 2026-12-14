@@ -1,0 +1,59 @@
+<?php
+/**
+ * Copyright (c) Alexander Busse | Hardcastle Technologies.
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
+
+use Hardcastle\LedgerDirect\ViewModel\PaymentPage;
+use Magento\Framework\Escaper;
+use Magento\Framework\View\Element\Template;
+
+/** @var Template $block */
+/** @var Escaper $escaper */
+/** @var PaymentPage $viewModel */
+
+/*
+ * Shown in place of the payment page while a refund of the order's money is open or has been
+ * paid out (LD-0095). Nothing here can be paid: no amount, no account, no tag, no QR code.
+ * The root carries no data-ld-page on purpose: @ledger-direct/payment-ui starts on it, and a
+ * status poll from this page would be sent back to this page, again and again.
+ */
+$viewModel = $block->getData('view_model');
+$v = $viewModel->forRefundNotice($block);
+$text = $v['hold'] === 'executed'
+    ? __('LedgerDirect.paymentPage.refundExecuted')
+    : __('LedgerDirect.paymentPage.refundOpen');
+?>
+<div class="ld-page" style="--ld-accent: <?= $escaper->escapeHtmlAttr($v['accent']) ?>">
+
+    <header class="ld-top">
+        <a class="ld-shop" href="<?= $escaper->escapeUrl($v['home_url']) ?>">
+            <?php if ($v['logo']['url'] !== null): ?>
+                <span class="ld-shop-logo ld-shop-logo--image"><img src="<?= $escaper->escapeUrl($v['logo']['url']) ?>" alt="<?= $escaper->escapeHtmlAttr($v['store_name']) ?>" width="160" height="32"></span>
+            <?php else: ?>
+                <span class="ld-shop-logo" aria-hidden="true"><?= $escaper->escapeHtml($v['logo']['monogram']) ?></span>
+            <?php endif; ?>
+            <span><?= $escaper->escapeHtml($v['store_name']) ?></span>
+        </a>
+        <div class="ld-top-meta">
+            <?= $escaper->escapeHtml(__('LedgerDirect.paymentPage.orderLabel')) ?> <strong><?= $escaper->escapeHtml($v['order_number']) ?></strong>
+        </div>
+    </header>
+
+    <main class="ld-main">
+        <div class="ld-card">
+            <section class="ld-col" aria-labelledby="ld-heading" data-ld-refund-notice="<?= $escaper->escapeHtmlAttr($v['hold']) ?>">
+                <h1 id="ld-heading" class="ld-sr"><?= $escaper->escapeHtml(__('LedgerDirect.paymentPage.refundNoticeTitle')) ?></h1>
+                <div class="ld-notice ld-notice--info" role="status">
+                    <svg class="ld-notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+                    <div>
+                        <p><?= $escaper->escapeHtml($text) ?></p>
+                    </div>
+                </div>
+                <p><a class="ld-btn ld-btn--primary" href="<?= $escaper->escapeUrl($v['order_url']) ?>"><?= $escaper->escapeHtml(__('LedgerDirect.paymentPage.successButton')) ?></a></p>
+            </section>
+        </div>
+    </main>
+</div>

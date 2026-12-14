@@ -108,6 +108,23 @@ class PaymentRedirect
     }
 
     /**
+     * The order's payment page, with the key that opens it
+     *
+     * Where a status answer sends a page while a refund holds an order that still waits: the page
+     * shows the notice and asks for no quote (LD-0095).
+     *
+     * @param OrderInterface $order
+     * @return string
+     */
+    public function paymentPage(OrderInterface $order): string
+    {
+        return $this->urlBuilder->getUrl('ledger-direct/payment/index', [
+            OrderAccess::ORDER_ID_PARAMETER => (int) $order->getEntityId(),
+            OrderAccess::KEY_PARAMETER => (string) $order->getProtectCode(),
+        ]);
+    }
+
+    /**
      * The cookie Magento's guest order view reads, as Sales\Helper\Guest sets it
      *
      * @param OrderInterface $order

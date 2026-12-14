@@ -227,3 +227,8 @@
 "The open refunds could not all be looked for on the ledger. A refund paid already may still offer its payment request.","Não foi possível procurar no ledger todos os reembolsos em aberto. Um reembolso já pago pode ainda oferecer o seu pedido de pagamento."
 "No open refund of this order has been paid on the ledger yet.","Ainda nenhum reembolso em aberto desta encomenda foi pago no ledger."
 "The open refunds were looked for moments ago. Try again in a moment.","Os reembolsos em aberto foram procurados há instantes. Tente novamente daqui a pouco."
+"Refund in progress","Reembolso em curso"
+"Refunded","Reembolsado"
+"LedgerDirect.paymentPage.refundNoticeTitle","Reembolso desta encomenda"
+"LedgerDirect.paymentPage.refundOpen","Está a ser processado um reembolso desta encomenda. Por favor, não pague novamente."
+"LedgerDirect.paymentPage.refundExecuted","Foi pago um reembolso desta encomenda. Por favor, não pague novamente."

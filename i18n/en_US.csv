@@ -227,3 +227,8 @@
 "The open refunds could not all be looked for on the ledger. A refund paid already may still offer its payment request.","The open refunds could not all be looked for on the ledger. A refund paid already may still offer its payment request."
 "No open refund of this order has been paid on the ledger yet.","No open refund of this order has been paid on the ledger yet."
 "The open refunds were looked for moments ago. Try again in a moment.","The open refunds were looked for moments ago. Try again in a moment."
+"Refund in progress","Refund in progress"
+"Refunded","Refunded"
+"LedgerDirect.paymentPage.refundNoticeTitle","A refund for this order"
+"LedgerDirect.paymentPage.refundOpen","A refund is being processed for this order. Please do not pay again."
+"LedgerDirect.paymentPage.refundExecuted","A refund has been paid out for this order. Please do not pay again."
