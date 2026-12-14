@@ -373,6 +373,38 @@ class OrderSettlementServiceTest extends TestCase
     /**
      * Only "paid" is held back: a partial payment is recorded as always, without asking
      */
+    /**
+     * Magento's CleanExpiredOrders cancels by the status pending_payment; a held order has money
+     * on the ledger, as a partial payment's order has
+     */
+    public function testAHeldOrderLeavesTheStatusThatExpires(): void
+    {
+        $order = $this->givenOrder(canInvoice: true, status: Order::STATE_PENDING_PAYMENT);
+        $this->refundHold->method('holdOn')->willReturn(PaymentStatus::HOLD_OPEN);
+        $this->invoiceService->expects($this->never())->method('prepareInvoice');
+        $order->expects($this->once())->method('setStatus')->with(OrderSettlementService::PAYMENT_INCOMPLETE_STATUS);
+        $order->expects($this->never())->method('addCommentToStatusHistory');
+        $order->expects($this->once())->method('save');
+
+        $result = $this->service->settle($order, $this->xrpIntent(100.0)->withFulfillment('HASH', 100.0));
+
+        $this->assertSame(SettlementResult::HELD, $result->getStatus());
+    }
+
+    public function testAnUnreadableRefundTableLeavesTheStatusThatExpiresToo(): void
+    {
+        $order = $this->givenOrder(canInvoice: true, status: Order::STATE_PENDING_PAYMENT);
+        $this->refundHold->method('holdOn')->willThrowException(new \RuntimeException('table gone'));
+        $this->invoiceService->expects($this->never())->method('prepareInvoice');
+        $order->getPayment()->expects($this->never())->method('setLastTransId');
+        $order->expects($this->once())->method('setStatus')->with(OrderSettlementService::PAYMENT_INCOMPLETE_STATUS);
+        $order->expects($this->once())->method('save');
+
+        $result = $this->service->settle($order, $this->xrpIntent(100.0)->withFulfillment('HASH', 100.0));
+
+        $this->assertSame(SettlementResult::HELD, $result->getStatus());
+    }
+
     public function testAPartialPaymentIsRecordedWithoutAskingForAHold(): void
     {
         $order = $this->givenOrder(canInvoice: true);
@@ -391,7 +423,8 @@ class OrderSettlementServiceTest extends TestCase
         bool $canInvoice,
         string $settledStatus = 'processing',
         float $totalDue = 39.0,
-        ?string $lastTransId = null
+        ?string $lastTransId = null,
+        string $status = 'processing'
     ) {
         $method = $this->createMock(MethodInterface::class);
         $method->method('getConfigData')->with('settled_status')->willReturn($settledStatus);
@@ -409,7 +442,7 @@ class OrderSettlementServiceTest extends TestCase
         $order->method('getPayment')->willReturn($payment);
         $order->method('getConfig')->willReturn($config);
         $order->method('getIncrementId')->willReturn('000000042');
-        $order->method('getStatus')->willReturn('processing');
+        $order->method('getStatus')->willReturn($status);
         $order->method('getEmailSent')->willReturn(null);
         $order->method('getEntityId')->willReturn(42);
         $this->currentOrder = $order;

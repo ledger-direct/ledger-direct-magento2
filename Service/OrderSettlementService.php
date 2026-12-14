@@ -287,6 +287,9 @@ class OrderSettlementService
      * last transaction id, as a partial payment's does, and later looks at it return quietly. The
      * first look after the refund is withdrawn invoices the order.
      *
+     * Either way the order has money on the ledger, so it leaves the status pending_payment as a
+     * partial payment's order does: Magento's CleanExpiredOrders would cancel it.
+     *
      * @param Order $order
      * @param PaymentIntent $intent a settled intent
      * @return bool
@@ -302,6 +305,10 @@ class OrderSettlementService
                 'exception' => $error->getMessage(),
             ]);
 
+            if ($this->keepFromExpiring($order)) {
+                $order->save();
+            }
+
             return true;
         }
 
@@ -309,15 +316,37 @@ class OrderSettlementService
             return false;
         }
 
-        if (!$this->alreadyRecorded($order, $intent)) {
+        $recorded = $this->alreadyRecorded($order, $intent);
+
+        if (!$recorded) {
             $this->logger->notice('LedgerDirect: a payment does not set the order paid while a refund holds it', [
                 'order' => $order->getIncrementId(),
                 'refund' => $hold,
                 'hash' => $intent->hash,
             ]);
             $order->getPayment()->setLastTransId($intent->hash);
+        }
+
+        if ($this->keepFromExpiring($order) || !$recorded) {
             $order->save();
         }
+
+        return true;
+    }
+
+    /**
+     * Moves an order still in the status pending_payment to the payment-incomplete one
+     *
+     * @param Order $order
+     * @return bool whether the status changed
+     */
+    private function keepFromExpiring(Order $order): bool
+    {
+        if ($order->getStatus() !== Order::STATE_PENDING_PAYMENT) {
+            return false;
+        }
+
+        $order->setStatus(self::PAYMENT_INCOMPLETE_STATUS);
 
         return true;
     }
