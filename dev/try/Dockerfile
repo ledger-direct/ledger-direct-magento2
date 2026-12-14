@@ -67,12 +67,16 @@ RUN --mount=type=cache,target=/var/cache/composer \
 # process, so its dependencies never meet Magento's. It resolves from Packagist without a lock file,
 # so releases younger than a week are held back (Composer 2.11 cooldown). Magento's own install above
 # cannot: the mirror publishes no release times. `composer install` has no --no-cooldown; a single
-# build skips the cooldown with --build-arg COMPOSER_COOLDOWN=0.
+# build skips the cooldown with --build-arg COMPOSER_COOLDOWN=0. Security advisories do not block it
+# (policy.advisories.block in its composer.json): when every release outside the cooldown has one,
+# as for Guzzle in December 2026, nothing would resolve. composer audit reports them, as above.
 ARG COMPOSER_COOLDOWN="7 days"
 COPY dev/try/wallet/composer.json /opt/ledger-direct/wallet/composer.json
 RUN --mount=type=cache,target=/var/cache/composer \
     COMPOSER_POLICY_COOLDOWN_PERIOD="${COMPOSER_COOLDOWN}" \
-    composer install --no-interaction --no-progress --no-dev --working-dir=/opt/ledger-direct/wallet
+    composer install --no-interaction --no-progress --no-dev --working-dir=/opt/ledger-direct/wallet \
+ && { composer audit --no-dev --locked --abandoned=ignore --working-dir=/opt/ledger-direct/wallet \
+      || echo "composer audit: advisories above, the build goes on"; }
 
 FROM base AS runtime
 ARG LD_VERSION=dev-try
