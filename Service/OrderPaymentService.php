@@ -34,6 +34,14 @@ class OrderPaymentService
     public const ADDITIONAL_DATA_KEY = 'xrpl';
 
     /**
+     * What a sync of a receiving account came to (syncAccount()): the node was read, the account
+     * was read within the throttle's interval and nobody was asked, or the node gave no usable answer
+     */
+    public const SYNC_DONE = 'synced';
+    public const SYNC_THROTTLED = 'throttled';
+    public const SYNC_FAILED = 'failed';
+
+    /**
      * @var OrderRepositoryInterface
      */
     private OrderRepositoryInterface $orderRepository;
@@ -267,10 +275,24 @@ class OrderPaymentService
      */
     public function syncLedger(string $chain, string $destinationAccount, string $network, bool $throttled): void
     {
+        $this->syncAccount($chain, $destinationAccount, $network, $throttled);
+    }
+
+    /**
+     * The same, saying what came of it: SYNC_DONE, SYNC_THROTTLED or SYNC_FAILED
+     *
+     * @param string $chain
+     * @param string $destinationAccount
+     * @param string $network
+     * @param bool $throttled
+     * @return string
+     */
+    public function syncAccount(string $chain, string $destinationAccount, string $network, bool $throttled): string
+    {
         if ($throttled) {
             $throttle = $this->chains->throttle($chain);
             if (!$throttle->shouldSync($network, $destinationAccount)) {
-                return;
+                return self::SYNC_THROTTLED;
             }
 
             $throttle->markSynced($network, $destinationAccount);
@@ -285,7 +307,11 @@ class OrderPaymentService
                 'network' => $network,
                 'exception' => $exception->getMessage(),
             ]);
+
+            return self::SYNC_FAILED;
         }
+
+        return self::SYNC_DONE;
     }
 
     /**

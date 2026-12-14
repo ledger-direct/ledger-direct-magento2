@@ -16,6 +16,7 @@
     <!-- Interface defaults -->
     <preference for="Hardcastle\LedgerDirect\Api\XrpPaymentServiceInterface" type="Hardcastle\LedgerDirect\Model\API\XrpPaymentService" />
     <preference for="Hardcastle\LedgerDirect\Api\Data\XrpPaymentInterface" type="Hardcastle\LedgerDirect\Model\XrpPayment" />
+    <preference for="Hardcastle\LedgerDirect\Api\RefundManagementInterface" type="Hardcastle\LedgerDirect\Model\RefundManagement" />
 
     <!--
         Ports: the platform side of hardcastle/ledger-direct-core's interfaces. Everything about

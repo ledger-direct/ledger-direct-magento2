@@ -1,0 +1,49 @@
+<?xml version="1.0"?>
+<!--
+    Refunds of LedgerDirect payments (Api/RefundManagementInterface), for admin users with an admin token.
+    Reading takes Sales > Orders > Actions > View, changing a refund takes ... > Edit; no resource of our own.
+-->
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:module:Magento_Webapi:etc/webapi.xsd">
+    <route url="/V1/ledger-direct/orders/:orderId/payments" method="GET">
+        <service class="Hardcastle\LedgerDirect\Api\RefundManagementInterface" method="payments"/>
+        <resources>
+            <resource ref="Magento_Sales::actions_view"/>
+        </resources>
+    </route>
+    <route url="/V1/ledger-direct/orders/:orderId/payments/refresh" method="POST">
+        <service class="Hardcastle\LedgerDirect\Api\RefundManagementInterface" method="refresh"/>
+        <resources>
+            <resource ref="Magento_Sales::actions_view"/>
+        </resources>
+    </route>
+    <route url="/V1/ledger-direct/refunds/preview" method="POST">
+        <service class="Hardcastle\LedgerDirect\Api\RefundManagementInterface" method="preview"/>
+        <resources>
+            <resource ref="Magento_Sales::actions_edit"/>
+        </resources>
+    </route>
+    <route url="/V1/ledger-direct/refunds" method="POST">
+        <service class="Hardcastle\LedgerDirect\Api\RefundManagementInterface" method="create"/>
+        <resources>
+            <resource ref="Magento_Sales::actions_edit"/>
+        </resources>
+    </route>
+    <route url="/V1/ledger-direct/refunds/:refundId" method="GET">
+        <service class="Hardcastle\LedgerDirect\Api\RefundManagementInterface" method="status"/>
+        <resources>
+            <resource ref="Magento_Sales::actions_view"/>
+        </resources>
+    </route>
+    <route url="/V1/ledger-direct/refunds/:refundId/cancel" method="POST">
+        <service class="Hardcastle\LedgerDirect\Api\RefundManagementInterface" method="cancel"/>
+        <resources>
+            <resource ref="Magento_Sales::actions_edit"/>
+        </resources>
+    </route>
+    <route url="/V1/ledger-direct/refunds/:refundId/attach" method="POST">
+        <service class="Hardcastle\LedgerDirect\Api\RefundManagementInterface" method="attach"/>
+        <resources>
+            <resource ref="Magento_Sales::actions_edit"/>
+        </resources>
+    </route>
+</routes>
