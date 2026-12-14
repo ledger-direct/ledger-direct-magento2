@@ -27,6 +27,7 @@ use Magento\Sales\Api\Data\OrderStatusHistoryInterfaceFactory;
 use Magento\Sales\Api\OrderStatusHistoryRepositoryInterface;
 use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Creditmemo;
+use Magento\Sales\Model\Order\Creditmemo\Item as CreditmemoItem;
 use Magento\Sales\Model\Order\CreditmemoFactory;
 use Magento\Sales\Model\Order\Item;
 use Magento\Sales\Model\OrderFactory;
@@ -180,6 +181,8 @@ class RefundBookingTest extends TestCase
         $this->assertSame([11 => 0, 13 => 0], $this->creditmemos[0]['qtys'], 'every parent item, at 0; not the child');
         $this->assertSame(0, $this->creditmemos[0]['shipping_amount']);
         $this->assertSame(0, $this->creditmemos[0]['adjustment_negative']);
+        $this->assertSame([0, 0], $this->creditmemos[0]['line_qtys'], 'a bundle line Magento gave a quantity keeps none');
+        $this->assertSame(0, $this->creditmemos[0]['total_qty']);
         $this->assertSame(
             ['LedgerDirect: refund of 10 XRP, order_refund, transaction ' . self::hash(1), false, false],
             $this->creditmemos[0]['comment'],
@@ -558,6 +561,24 @@ class RefundBookingTest extends TestCase
                 return $creditmemo;
             }
         );
+        // A bundle line Magento gave its invoiced quantity whatever qtys said, and a line at 0.
+        $data['line_qtys'] = [1, 0];
+        $lines = [];
+        foreach (array_keys($data['line_qtys']) as $index) {
+            $line = $this->createStub(CreditmemoItem::class);
+            $line->method('setQty')->willReturnCallback(function ($qty) use (&$data, $index, $line) {
+                $data['line_qtys'][$index] = $qty;
+
+                return $line;
+            });
+            $lines[] = $line;
+        }
+        $creditmemo->method('getAllItems')->willReturn($lines);
+        $creditmemo->method('setData')->willReturnCallback(function ($key, $value = null) use (&$data, $creditmemo) {
+            $data[$key] = $value;
+
+            return $creditmemo;
+        });
         $creditmemo->method('getData')->willReturnCallback(function () use (&$data) {
             return $data;
         });

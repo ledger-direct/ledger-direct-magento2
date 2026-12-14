@@ -453,6 +453,10 @@ class RefundBooking
      * Every item at quantity 0, since no quantities at all would credit every item; shipping at 0,
      * since none would credit all of it. Nothing goes back to stock.
      *
+     * A bundle whose children are priced on their own gets its invoiced quantity from Magento
+     * whatever the quantities say (CreditmemoFactory::getQtyToRefund()). Such a line counts for
+     * no total, so every line is set back to 0 after: Magento drops lines at 0 when it refunds.
+     *
      * @param Order $order
      * @param Refund $refund
      * @param BigDecimal $base
@@ -473,6 +477,10 @@ class RefundBooking
             'adjustment_positive' => (string) $base,
             'adjustment_negative' => 0,
         ]);
+        foreach ($creditmemo->getAllItems() as $line) {
+            $line->setQty(0);
+        }
+        $creditmemo->setData('total_qty', 0);
         $creditmemo->setTransactionId((string) $refund->executedHash);
         $creditmemo->addComment(sprintf(
             'LedgerDirect: refund of %s, %s, transaction %s',
