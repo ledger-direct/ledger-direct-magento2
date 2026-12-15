@@ -2,9 +2,10 @@
 /**
  * The tab "LedgerDirect" of the order view: received payments and their refunds, read only.
  *
- * Without JavaScript of its own; every value from the record is escaped. The data-ld-* attributes
- * name what a script may later enrich (the payment request in data-ld-payment-uri with its code in
- * data-ld-qr, as on the payment page); the page needs none of them.
+ * Every value from the record is escaped. The only script is the one that opens this tab when the
+ * request asks for it (`active_tab`, as after "Refresh"). The data-ld-* attributes name what a script
+ * may later enrich (the payment request in data-ld-payment-uri with its code in data-ld-qr, as on the
+ * payment page); the page needs none of them.
  *
  * @var \Hardcastle\LedgerDirect\Block\Adminhtml\Order\View\Tab\ReceivedPayments $block
  * @var \Magento\Framework\Escaper $escaper
@@ -255,3 +256,12 @@ $explorerLink = static function (string $hash, ?string $url) use ($escaper): str
 <?php endif; ?>
     </div>
 </section>
+<?php $activation = $block->activation(); ?>
+<?php if ($activation !== null): ?>
+<script type="text/x-magento-init">
+    {"*": {"Hardcastle_LedgerDirect/js/order/view/tab/open": {
+        "tabs": "<?= $escaper->escapeJs($activation['tabs']) ?>",
+        "link": "<?= $escaper->escapeJs($activation['link']) ?>"
+    }}}
+</script>
+<?php endif; ?>

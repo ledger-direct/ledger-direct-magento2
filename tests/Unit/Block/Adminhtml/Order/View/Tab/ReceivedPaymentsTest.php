@@ -41,10 +41,13 @@ use Magento\Framework\Escaper;
 use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
 use Magento\Framework\Translate\InlineInterface;
+use Magento\Framework\View\Element\Template;
 use Magento\Framework\View\Element\Template\Context;
+use Magento\Framework\View\LayoutInterface;
 use Magento\Framework\ZendEscaper;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\Data\OrderPaymentInterface;
+use Magento\Sales\Block\Adminhtml\Order\View\Tabs as OrderViewTabs;
 use Magento\Sales\Model\Order;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
@@ -64,8 +67,18 @@ class ReceivedPaymentsTest extends TestCase
 
     private const TAG = 31337;
 
+    private const OPENER = 'Hardcastle_LedgerDirect/js/order/view/tab/open';
+
     /** @var string[] */
     private array $rights = [ReceivedPayments::RESOURCE];
+
+    /** @var mixed the request's `active_tab` */
+    private $activeTab = null;
+
+    /** Where the block sits: in the order view's tabs, under another block, or in no layout */
+    private string $parent = 'tabs';
+
+    private ?string $tabsId = null;
 
     private string $method = 'xrp_payment';
 
@@ -312,6 +325,71 @@ class ReceivedPaymentsTest extends TestCase
     }
 
     /**
+     * "Refresh" leads back with `active_tab` naming this tab, also when it could not read the record:
+     * the tab starts the script that opens it, with the ids of the order view's tabs and of this
+     * tab's link, escaped
+     */
+    public function testTheTabStartsItsOpenerWhenTheRequestAsksForIt(): void
+    {
+        $this->activeTab = ReceivedPayments::TAB;
+        $this->paid('A', '1500000');
+
+        foreach ([self::intent(), null] as $intent) {
+            $this->intent = $intent;
+            $this->assertSame([
+                'tabs' => 'sales_order_view_tabs',
+                'link' => 'sales_order_view_tabs_ledger_direct_payments',
+            ], $this->opener($this->render($this->block())));
+        }
+
+        $this->tabsId = 'tabs"</script><script>alert(1)</script>';
+        $html = $this->render($this->block());
+        $this->assertSame(
+            ['tabs' => $this->tabsId, 'link' => $this->tabsId . '_' . ReceivedPayments::TAB],
+            $this->opener($html)
+        );
+        $this->assertStringNotContainsString('<script>alert', $html);
+
+        $this->assertFileExists(self::MODULE . '/view/adminhtml/web/js/order/view/tab/open.js');
+    }
+
+    /**
+     * Opening the order, a request for another tab, and a block outside the order view's tabs start
+     * no script, and none of them throws
+     */
+    public function testNoOpenerUnlessTheRequestAsksForThisTab(): void
+    {
+        foreach ([null, '', 'order_info', ReceivedPayments::TAB . '_', [ReceivedPayments::TAB]] as $activeTab) {
+            $this->activeTab = $activeTab;
+            $case = var_export($activeTab, true);
+            $this->assertNull($this->block()->activation(), $case);
+            $this->assertStringNotContainsString('<script', $this->render($this->block()), $case);
+        }
+
+        $this->activeTab = ReceivedPayments::TAB;
+        foreach (['other', 'none'] as $parent) {
+            $this->parent = $parent;
+            $this->assertNull($this->block()->activation(), $parent);
+            $this->assertStringNotContainsString('<script', $this->render($this->block()), $parent);
+        }
+    }
+
+    /**
+     * The one init script the page carries, as RequireJS reads it: the opener's config
+     *
+     * @return array<string, mixed>
+     */
+    private function opener(string $html): array
+    {
+        $this->assertSame(1, substr_count($html, '<script'));
+        $this->assertSame(1, preg_match('#<script type="text/x-magento-init">(.*?)</script>#s', $html, $init));
+        $components = json_decode($init[1], true, 512, JSON_THROW_ON_ERROR)['*'];
+        $this->assertSame([self::OPENER], array_keys($components));
+
+        return $components[self::OPENER];
+    }
+
+    /**
      * The block as Magento's tabs widget builds it, on an order with id 42
      */
     private function block(
@@ -319,12 +397,25 @@ class ReceivedPaymentsTest extends TestCase
         string $state = Order::STATE_PROCESSING,
         ?RefundFacade $facade = null
     ): ReceivedPayments {
+        $activeTab = $this->activeTab;
         $request = $this->createStub(RequestInterface::class);
         $request->method('getParam')->willReturnCallback(
-            static fn (string $name) => $name === 'order_id' ? $orderId : null
+            static fn (string $name) => match ($name) {
+                'order_id' => $orderId,
+                'active_tab' => $activeTab,
+                default => null,
+            }
         );
         $context = $this->createStub(Context::class);
         $context->method('getRequest')->willReturn($request);
+        if ($this->parent !== 'none') {
+            $layout = $this->createStub(LayoutInterface::class);
+            $layout->method('getParentName')->willReturn('sales_order_tabs');
+            $layout->method('getBlock')->willReturn(
+                $this->parent === 'tabs' ? $this->orderViewTabs() : $this->createStub(Template::class)
+            );
+            $context->method('getLayout')->willReturn($layout);
+        }
 
         $payment = $this->createStub(OrderPaymentInterface::class);
         $payment->method('getMethod')->willReturn($this->method);
@@ -362,7 +453,7 @@ class ReceivedPaymentsTest extends TestCase
         $dates = $this->createStub(TimezoneInterface::class);
         $dates->method('formatDateTime')->willReturn('20 Nov 2026, 10:00');
 
-        return new ReceivedPayments(
+        $block = new ReceivedPayments(
             $context,
             $authorization,
             $orderPayments,
@@ -373,6 +464,23 @@ class ReceivedPaymentsTest extends TestCase
             $formKey,
             new NullLogger()
         );
+        $block->setTabId(ReceivedPayments::TAB); // as the layout's addTab sets it
+
+        return $block;
+    }
+
+    /**
+     * Magento's tabs of the order view, with the id its own _construct() gives them
+     */
+    private function orderViewTabs(): OrderViewTabs
+    {
+        $tabs = (new \ReflectionClass(OrderViewTabs::class))->newInstanceWithoutConstructor();
+        (new \ReflectionMethod(OrderViewTabs::class, '_construct'))->invoke($tabs);
+        if ($this->tabsId !== null) {
+            $tabs->setId($this->tabsId);
+        }
+
+        return $tabs;
     }
 
     /**

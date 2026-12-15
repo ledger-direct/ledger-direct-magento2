@@ -7,9 +7,11 @@ use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\RefundFacade;
 use Hardcastle\LedgerDirect\ViewModel\ReceivedPayments as Presenter;
 use Magento\Backend\Block\Widget\Tab\TabInterface;
+use Magento\Backend\Block\Widget\Tabs;
 use Magento\Backend\Model\UrlInterface;
 use Magento\Framework\AuthorizationInterface;
 use Magento\Framework\Data\Form\FormKey;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\View\Element\Template;
 use Magento\Framework\View\Element\Template\Context;
 use Magento\Sales\Api\Data\OrderInterface;
@@ -209,6 +211,32 @@ class ReceivedPayments extends Template implements TabInterface
     public function formKey(): string
     {
         return (string) $this->formKey->getFormKey();
+    }
+
+    /**
+     * What the tab's script needs to open this tab when the request asks for it (`active_tab`, as
+     * "Refresh" does); null on every other request
+     *
+     * Magento's tabs widget looks the tab up by the id that its link shares with the link's list
+     * item, finds the item and opens the first tab; the script opens this one through the widget.
+     *
+     * @return array{tabs: string, link: string}|null the ids of the tabs widget and of this tab's link
+     */
+    public function activation(): ?array
+    {
+        if ($this->getRequest()->getParam('active_tab') !== self::TAB) {
+            return null;
+        }
+
+        try {
+            $tabs = $this->getParentBlock();
+        } catch (LocalizedException $error) {
+            return null;
+        }
+
+        return $tabs instanceof Tabs
+            ? ['tabs' => (string) $tabs->getId(), 'link' => (string) $tabs->getTabId($this)]
+            : null;
     }
 
     /**
