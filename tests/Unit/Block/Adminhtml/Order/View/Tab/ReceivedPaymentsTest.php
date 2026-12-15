@@ -185,6 +185,37 @@ class ReceivedPaymentsTest extends TestCase
     }
 
     /**
+     * Each tile offers what its refund allows, to whoever may do it: "Look for the payment" while it
+     * awaits its payment, and for whoever may edit orders "Withdraw" then too and "Name the
+     * transaction" until it is paid. Each form posts the refund's id with the form key.
+     */
+    public function testTheTileOffersWhatTheRefundAllowsToWhoeverMayDoIt(): void
+    {
+        $this->paid('A', '4500000');
+        $this->refunds->insert(self::aRefund(1, tag: 7));
+        $this->refunds->insert(self::aRefund(2, tag: 8)->cancelled(1_800_000_100));
+        $this->refunds->insert(self::aRefund(3, tag: 9)->executed(str_repeat('C', 64), 22_475_200, 1_800_000_300,
+            self::$merchant, LedgerAmount::native('1.5'), Refund::MATCHED_BY_REFERENCE, 1_800_000_300));
+        $forms = fn (): array => array_map(
+            static fn (string $tile): array => preg_match_all('/data-ld-refund-(look|cancel|attach)>/', $tile, $found)
+                ? $found[1] : [],
+            array_slice(explode('<article ', $this->render($this->block())), 1)
+        );
+
+        $this->rights = [ReceivedPayments::RESOURCE, ReceivedPayments::EDIT_RESOURCE];
+        $this->assertSame([['look', 'cancel', 'attach'], ['attach'], []], $forms());
+        $this->assertMatchesRegularExpression(
+            '#<form method="post" action="https://shop\.test/admin/ledgerdirect/refund/cancel/order_id//key/k/" '
+            . 'data-ld-refund-cancel>\s*<input type="hidden" name="form_key" value="fk"><input type="hidden" '
+            . 'name="refund_id" value="' . self::aRefund(1)->id . '">#',
+            $this->render($this->block())
+        );
+
+        $this->rights = [ReceivedPayments::RESOURCE];
+        $this->assertSame([['look'], [], []], $forms());
+    }
+
+    /**
      * Who entered a destination, that it is not the sender's account, and who vouched for it without
      * a tag: each line with its own attribute, none for the sender's own account with its tag
      */

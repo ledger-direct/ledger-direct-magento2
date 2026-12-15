@@ -118,7 +118,7 @@ class ReceivedPayments
     }
 
     /**
-     * One refund, read only
+     * One refund, as its tile shows it
      *
      * @param array $request `{refund, paymentUri}`, as the routes answer a refund
      * @param string $sender the account the refunded payment came from
@@ -200,7 +200,7 @@ class ReceivedPayments
      * @param string $purpose
      * @return string
      */
-    private function purpose(string $purpose): string
+    public function purpose(string $purpose): string
     {
         return (string) match ($purpose) {
             Refund::PURPOSE_ORDER_REFUND => __('Refund of the order'),
@@ -216,7 +216,7 @@ class ReceivedPayments
      * @param string $status
      * @return string
      */
-    private function status(string $status): string
+    public function status(string $status): string
     {
         return (string) match ($status) {
             Refund::STATUS_AWAITING_EXECUTION => __('Awaiting payment'),

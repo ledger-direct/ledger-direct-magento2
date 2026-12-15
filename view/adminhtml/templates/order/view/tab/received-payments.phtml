@@ -1,8 +1,10 @@
 <?php
 /**
- * The tab "LedgerDirect" of the order view: received payments and their refunds, read only.
+ * The tab "LedgerDirect" of the order view: received payments and their refunds.
  *
- * Every value from the record is escaped. The only script is the one that opens this tab when the
+ * Every value from the record is escaped. Each action is a server-rendered form that posts with the
+ * form key and leads back here: "Look for the payment" for whoever may view orders, "Withdraw" and
+ * "Name the transaction" only for whoever may edit them. The only script is the one that opens this tab when the
  * request asks for it (`active_tab`, as after "Refresh"). The data-ld-* attributes name what a script
  * may later enrich (the payment request in data-ld-payment-uri with its code in data-ld-qr, as on the
  * payment page); the page needs none of them.
@@ -16,6 +18,12 @@ $codeQr = static function (string $label, string $dataUri) use ($escaper): strin
     return '<details class="ledger-direct-field-qr"><summary>' . $escaper->escapeHtml(__('Show as QR code'))
         . '</summary><img src="' . $escaper->escapeHtmlAttr($dataUri) . '" alt="'
         . $escaper->escapeHtmlAttr($label) . '" width="140" height="140"></details>';
+};
+$canEdit = $block->canEdit();
+$formKey = $block->formKey();
+$hidden = static function (string $refundId) use ($escaper, $formKey): string {
+    return '<input type="hidden" name="form_key" value="' . $escaper->escapeHtmlAttr($formKey) . '">'
+        . '<input type="hidden" name="refund_id" value="' . $escaper->escapeHtmlAttr($refundId) . '">';
 };
 $explorerLink = static function (string $hash, ?string $url) use ($escaper): string {
     $code = '<code>' . $escaper->escapeHtml($hash) . '</code>';
@@ -249,6 +257,34 @@ $explorerLink = static function (string $hash, ?string $url) use ($escaper): str
                     <?= /* @noEscape */ $explorerLink($finding['hash'], $finding['explorerUrl']) ?>
                 </div>
                 <?php endforeach; ?>
+                <?php $open = $tile['status'] === \Hardcastle\LedgerDirect\Core\Refund\Refund::STATUS_AWAITING_EXECUTION; ?>
+                <?php $attachable = $canEdit && $tile['status'] !== \Hardcastle\LedgerDirect\Core\Refund\Refund::STATUS_EXECUTED; ?>
+                <?php if ($open || $attachable): ?>
+                <div class="ledger-direct-refund-actions" data-ld-refund-actions>
+                    <?php if ($open): ?>
+                    <form method="post" action="<?= $escaper->escapeUrl($block->refundUrl('look')) ?>" data-ld-refund-look>
+                        <?= /* @noEscape */ $hidden($tile['id']) ?>
+                        <button type="submit" class="action-secondary"><span><?= $escaper->escapeHtml(__('Look for the payment')) ?></span></button>
+                    </form>
+                    <?php endif; ?>
+                    <?php if ($open && $canEdit): ?>
+                    <form method="post" action="<?= $escaper->escapeUrl($block->refundUrl('cancel')) ?>" data-ld-refund-cancel>
+                        <?= /* @noEscape */ $hidden($tile['id']) ?>
+                        <button type="submit" class="action-secondary"><span><?= $escaper->escapeHtml(__('Withdraw refund')) ?></span></button>
+                        <span><?= $escaper->escapeHtml(__('The ledger is read first; a refund paid meanwhile stays paid.')) ?></span>
+                    </form>
+                    <?php endif; ?>
+                    <?php if ($attachable): ?>
+                    <form method="post" action="<?= $escaper->escapeUrl($block->refundUrl('attach')) ?>" data-ld-refund-attach>
+                        <?= /* @noEscape */ $hidden($tile['id']) ?>
+                        <label><?= $escaper->escapeHtml(__('Paid another way? Name the transaction')) ?>
+                            <input type="text" name="hash" class="admin__control-text" autocomplete="off" spellcheck="false" placeholder="<?= $escaper->escapeHtmlAttr(__('Transaction hash')) ?>">
+                        </label>
+                        <button type="submit" class="action-secondary"><span><?= $escaper->escapeHtml(__('Assign')) ?></span></button>
+                    </form>
+                    <?php endif; ?>
+                </div>
+                <?php endif; ?>
             </article>
         <?php endforeach; ?>
         </div>
