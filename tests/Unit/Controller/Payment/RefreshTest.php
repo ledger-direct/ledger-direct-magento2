@@ -5,16 +5,19 @@ namespace Hardcastle\LedgerDirect\Tests\Unit\Controller\Payment;
 
 use Hardcastle\LedgerDirect\Controller\Payment\Refresh;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
+use Hardcastle\LedgerDirect\Core\Payment\PaymentStatus;
 use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Core\Price\OraclesDisagreeException;
 use Hardcastle\LedgerDirect\Service\OrderAccess;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use Magento\Customer\Model\Session;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Redirect;
 use Magento\Framework\Controller\Result\RedirectFactory;
 use Magento\Framework\Message\ManagerInterface;
 use Magento\Sales\Api\Data\OrderInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -34,6 +37,9 @@ class RefreshTest extends TestCase
     private $redirect;
 
     private array $redirectPath = [];
+
+    /** @var RefundHold|MockObject */
+    private $refundHold;
 
     private Refresh $controller;
 
@@ -60,6 +66,7 @@ class RefreshTest extends TestCase
         $redirectFactory->method('create')->willReturn($this->redirect);
 
         $this->messageManager = $this->createMock(ManagerInterface::class);
+        $this->refundHold = $this->createMock(RefundHold::class);
 
         $this->controller = new Refresh(
             $this->createMock(RequestInterface::class),
@@ -68,7 +75,8 @@ class RefreshTest extends TestCase
             $orderAccess,
             $this->orderPaymentService,
             new SettlementPolicy(),
-            $this->messageManager
+            $this->messageManager,
+            $this->refundHold
         );
     }
 
@@ -99,6 +107,33 @@ class RefreshTest extends TestCase
             ['ledger-direct/payment/index', [OrderAccess::ORDER_ID_PARAMETER => 42, OrderAccess::KEY_PARAMETER => 'KEY']],
             $this->redirectPath
         );
+    }
+
+    /**
+     * LD-0095: a tab from before the refund can still send the button; no new quote, back to the
+     * page, which shows the notice
+     *
+     * @dataProvider holds
+     */
+    #[DataProvider('holds')]
+    public function testAHeldOrderIsNotRequoted(string $hold): void
+    {
+        $this->refundHold->method('shown')->with($this->anything(), 42)->willReturn($hold);
+        $this->orderPaymentService->expects($this->never())->method('prepareOrderPayment');
+
+        $this->assertSame($this->redirect, $this->controller->execute());
+        $this->assertSame(
+            ['ledger-direct/payment/index', [OrderAccess::ORDER_ID_PARAMETER => 42, OrderAccess::KEY_PARAMETER => 'KEY']],
+            $this->redirectPath
+        );
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function holds(): array
+    {
+        return ['open' => [PaymentStatus::HOLD_OPEN], 'executed' => [PaymentStatus::HOLD_EXECUTED]];
     }
 
     private function expiredIntent(): PaymentIntent

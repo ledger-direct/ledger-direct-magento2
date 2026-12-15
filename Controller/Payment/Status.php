@@ -8,6 +8,7 @@ use Hardcastle\LedgerDirect\Service\OrderAccess;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\OrderSettlementService;
 use Hardcastle\LedgerDirect\Service\PaymentRedirect;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use InvalidArgumentException;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\App\RequestInterface;
@@ -30,6 +31,12 @@ use Throwable;
  * While the order waits the ledger is synced (throttled per receiving account, see
  * SyncThrottle) and a hit settles the order right here - the customer need not come back
  * anywhere for the merchant to see "paid" or "payment incomplete".
+ *
+ * While a refund of the order's money holds the order, the answer is the core's status with the
+ * hold passed in, `refund` (LD-0096), also for an order that no longer waits. An order that still
+ * waits is synced all the same, so what arrives is stored, and the answer carries `redirect` to
+ * the payment page, which then shows the notice and asks for nothing (LD-0095). A refund table
+ * that cannot be read holds nothing for this answer: it is that of an order without a refund.
  *
  * A frontend controller rather than a webapi.xml route on purpose: the REST layer wraps
  * the answer in its own envelope and knows only ACL resources or `anonymous`, which is
@@ -74,6 +81,11 @@ class Status implements HttpGetActionInterface
     private PaymentRedirect $paymentRedirect;
 
     /**
+     * @var RefundHold
+     */
+    private RefundHold $refundHold;
+
+    /**
      * @var LoggerInterface
      */
     private LoggerInterface $logger;
@@ -87,6 +99,7 @@ class Status implements HttpGetActionInterface
      * @param SettlementPolicy $settlementPolicy
      * @param PaymentRedirect $paymentRedirect
      * @param LoggerInterface $logger
+     * @param RefundHold $refundHold
      */
     public function __construct(
         RequestInterface $request,
@@ -96,7 +109,8 @@ class Status implements HttpGetActionInterface
         OrderSettlementService $settlementService,
         SettlementPolicy $settlementPolicy,
         PaymentRedirect $paymentRedirect,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        RefundHold $refundHold
     ) {
         $this->request = $request;
         $this->jsonFactory = $jsonFactory;
@@ -106,6 +120,7 @@ class Status implements HttpGetActionInterface
         $this->settlementPolicy = $settlementPolicy;
         $this->paymentRedirect = $paymentRedirect;
         $this->logger = $logger;
+        $this->refundHold = $refundHold;
     }
 
     /**
@@ -141,15 +156,19 @@ class Status implements HttpGetActionInterface
             $intent = $this->syncAndSettle($order) ?? $intent;
         }
 
-        $payload = PaymentStatus::fromIntent($intent, $this->settlementPolicy)->toArray();
+        $orderId = (int) $order->getEntityId();
+        $hold = $this->refundHold->shown($intent, $orderId);
+        $payload = PaymentStatus::fromIntent($intent, $this->settlementPolicy, null, $hold)->toArray();
 
         // Read fresh, not from the object above: a settlement in this very request leaves it stale.
         // A settled payment always moves the page on: its poll ends here, also while another run
         // is still booking the order or a failed booking waits for the cron.
         if ($payload['state'] === PaymentStatus::SETTLED
-            || !$this->orderPaymentService->isAwaitingPaymentById((int) $order->getEntityId())
+            || !$this->orderPaymentService->isAwaitingPaymentById($orderId)
         ) {
             $payload['redirect'] = $this->paymentRedirect->target($order);
+        } elseif ($hold !== null) {
+            $payload['redirect'] = $this->paymentRedirect->paymentPage($order);
         }
 
         return $this->respond(200, $payload);

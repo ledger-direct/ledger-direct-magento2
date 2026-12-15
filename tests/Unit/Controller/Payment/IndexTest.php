@@ -8,12 +8,14 @@ use Hardcastle\LedgerDirect\Api\XrpPaymentServiceInterface;
 use Hardcastle\LedgerDirect\Controller\Payment\Index;
 use Hardcastle\LedgerDirect\Controller\Payment\Refresh;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
+use Hardcastle\LedgerDirect\Core\Payment\PaymentStatus;
 use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Core\Price\OraclesDisagreeException;
 use Hardcastle\LedgerDirect\Service\OrderAccess;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\OrderSettlementService;
 use Hardcastle\LedgerDirect\Service\PaymentRedirect;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use Magento\Customer\Model\Session;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\RedirectFactory;
@@ -28,6 +30,7 @@ use Magento\Framework\View\Page\Title;
 use Magento\Framework\View\Result\Page;
 use Magento\Framework\View\Result\PageFactory;
 use Magento\Sales\Api\Data\OrderInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -48,6 +51,9 @@ class IndexTest extends TestCase
 
     /** @var Template|MockObject */
     private $block;
+
+    /** @var RefundHold|MockObject */
+    private $refundHold;
 
     /** @var Page|MockObject */
     private $page;
@@ -100,6 +106,9 @@ class IndexTest extends TestCase
         $urlBuilder->method('getUrl')->willReturnCallback(fn (string $path) => 'https://shop.test/' . $path);
 
         $this->messageManager = $this->createMock(ManagerInterface::class);
+        $this->refundHold = $this->createMock(RefundHold::class);
+        $paymentRedirect = $this->createMock(PaymentRedirect::class);
+        $paymentRedirect->method('target')->willReturn('https://shop.test/sales/guest/view');
 
         $this->controller = new Index(
             $this->createMock(Session::class),
@@ -113,20 +122,22 @@ class IndexTest extends TestCase
             $this->xrpPaymentService,
             $this->createMock(OrderSettlementService::class),
             new SettlementPolicy(),
-            $this->createMock(PaymentRedirect::class),
-            $this->messageManager
+            $paymentRedirect,
+            $this->messageManager,
+            $this->refundHold
         );
     }
 
     /**
      * A new order, first quote, oracles disagree: no amount, no account, a "try again" page
-     * whose button reloads this page. The intent is never read - there is none.
+     * whose button reloads this page. There is no intent, and none is stored.
      */
     public function testANewOrderWithoutAPriceGetsTheTryAgainPage(): void
     {
         $this->xrpPaymentService->method('getPaymentDetails')
             ->willThrowException(new OraclesDisagreeException('No usable price for XRP/EUR: the oracles disagree.'));
-        $this->orderPaymentService->expects($this->never())->method('readPaymentIntent');
+        $this->orderPaymentService->method('readPaymentIntent')->willReturn(null);
+        $this->refundHold->expects($this->never())->method('shown');
 
         $this->assertSame($this->page, $this->controller->execute());
 
@@ -162,6 +173,37 @@ class IndexTest extends TestCase
         $this->controller->execute();
 
         $this->assertFalse($this->blockData['requote_failed']);
+    }
+
+    /**
+     * LD-0095: while a refund holds the order, the page is the notice and nothing to pay with:
+     * no payment details asked, no poll, no refresh, no payment data
+     *
+     * @dataProvider holds
+     */
+    #[DataProvider('holds')]
+    public function testAHeldOrderGetsTheNoticeInsteadOfThePaymentPage(string $hold): void
+    {
+        $this->givenExpiredQuote();
+        $this->xrpPaymentService->expects($this->never())->method('getPaymentDetails');
+        $this->refundHold->method('shown')->with($this->anything(), 42)->willReturn($hold);
+
+        $this->assertSame($this->page, $this->controller->execute());
+
+        $this->assertSame('Hardcastle_LedgerDirect::payment/refund-notice.phtml', $this->template);
+        $this->assertSame($hold, $this->blockData['refund_hold']);
+        $this->assertSame('https://shop.test/sales/guest/view', $this->blockData['order_url']);
+        foreach (['payment_info', 'payment_intent', 'payment_status', 'poll_url', 'refresh_url'] as $key) {
+            $this->assertArrayNotHasKey($key, $this->blockData);
+        }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function holds(): array
+    {
+        return ['open' => [PaymentStatus::HOLD_OPEN], 'executed' => [PaymentStatus::HOLD_EXECUTED]];
     }
 
     private function givenExpiredQuote(): void

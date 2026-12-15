@@ -16,6 +16,8 @@ use Hardcastle\LedgerDirect\Service\OrderAccess;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\OrderSettlementService;
 use Hardcastle\LedgerDirect\Service\PaymentRedirect;
+use Hardcastle\LedgerDirect\Service\RefundHold;
+use InvalidArgumentException;
 use Magento\Customer\Model\Session;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\App\RequestInterface;
@@ -40,6 +42,11 @@ use Magento\Sales\Api\Data\OrderInterface;
  * An order that has no quote yet is quoted here. Without a price - the oracles down or
  * disagreeing - the page says so and offers to try again; nothing is stored and no stale
  * rate stands in.
+ *
+ * While a refund of the order's money holds an order that still waits, the page is a notice that
+ * the money is being refunded or was refunded: no amount, no account, no QR code, no poll and no
+ * quote (LD-0095). It carries `data-ld-refund-notice` and not `data-ld-page`, so the page script
+ * does not start. The ledger is synced before, as for every view, so what arrives is stored.
  */
 class Index implements HttpGetActionInterface
 {
@@ -109,6 +116,11 @@ class Index implements HttpGetActionInterface
     private ManagerInterface $messageManager;
 
     /**
+     * @var RefundHold
+     */
+    private RefundHold $refundHold;
+
+    /**
      * @param Session $customerSession
      * @param RequestInterface $request
      * @param PageFactory $pageFactory
@@ -122,6 +134,7 @@ class Index implements HttpGetActionInterface
      * @param SettlementPolicy $settlementPolicy
      * @param PaymentRedirect $paymentRedirect
      * @param ManagerInterface $messageManager
+     * @param RefundHold $refundHold
      * @SuppressWarnings(PHPMD.ExcessiveParameterList)
      */
     public function __construct(
@@ -137,7 +150,8 @@ class Index implements HttpGetActionInterface
         OrderSettlementService $settlementService,
         SettlementPolicy $settlementPolicy,
         PaymentRedirect $paymentRedirect,
-        ManagerInterface $messageManager
+        ManagerInterface $messageManager,
+        RefundHold $refundHold
     ) {
         $this->customerSession = $customerSession;
         $this->request = $request;
@@ -152,6 +166,7 @@ class Index implements HttpGetActionInterface
         $this->settlementPolicy = $settlementPolicy;
         $this->paymentRedirect = $paymentRedirect;
         $this->messageManager = $messageManager;
+        $this->refundHold = $refundHold;
     }
 
     /**
@@ -200,6 +215,12 @@ class Index implements HttpGetActionInterface
             return $this->redirectFactory->create()->setUrl($this->paymentRedirect->target($order));
         }
 
+        $hold = $this->holdOf($order, $orderId);
+
+        if ($hold !== null) {
+            return $this->refundNoticePage($order, $hold);
+        }
+
         $pageUrl = $this->urlBuilder->getUrl('ledger-direct/payment/index', [
             OrderAccess::ORDER_ID_PARAMETER => $orderId,
             OrderAccess::KEY_PARAMETER => $key,
@@ -237,6 +258,44 @@ class Index implements HttpGetActionInterface
         )->getCount() > 0);
         // Where the success view sends the customer, the same target the status endpoint's redirect names.
         $block->setData('redirect_url', $this->paymentRedirect->target($order));
+
+        return $page;
+    }
+
+    /**
+     * The hold on the order, from its stored payment record; none without a readable one
+     *
+     * @param OrderInterface $order
+     * @param int $orderId
+     * @return string|null
+     */
+    private function holdOf(OrderInterface $order, int $orderId): ?string
+    {
+        try {
+            $intent = $this->orderPaymentService->readPaymentIntent($order);
+        } catch (InvalidArgumentException $exception) {
+            return null;
+        }
+
+        return $intent === null ? null : $this->refundHold->shown($intent, $orderId);
+    }
+
+    /**
+     * The notice in place of the payment page: nothing to pay with, only where the order is
+     *
+     * @param OrderInterface $order
+     * @param string $hold PaymentStatus::HOLD_OPEN or HOLD_EXECUTED
+     * @return Page
+     */
+    private function refundNoticePage(OrderInterface $order, string $hold): Page
+    {
+        $page = $this->pageFactory->create();
+        $page->getConfig()->getTitle()->set(__('LedgerDirect.paymentPage.refundNoticeTitle'));
+        $block = $page->getLayout()->getBlock('ledger-direct.payment.index');
+        $block->setTemplate('Hardcastle_LedgerDirect::payment/refund-notice.phtml');
+        $block->setData('order_number', (string) $order->getIncrementId());
+        $block->setData('refund_hold', $hold);
+        $block->setData('order_url', $this->paymentRedirect->target($order));
 
         return $page;
     }

@@ -7,6 +7,7 @@ use Hardcastle\LedgerDirect\Core\Payment\PaymentStatus;
 use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Model\Explorer;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use InvalidArgumentException;
 use Magento\Framework\DataObject;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
@@ -21,6 +22,10 @@ use Magento\Sales\Api\Data\OrderPaymentInterface;
  * decimals and the verdict (partial, wrong asset, settled) is the core's SettlementPolicy, so
  * the merchant sees exactly what the payment page told the customer. Nothing is stored or
  * computed here beyond formatting.
+ *
+ * While a refund of the order's money holds the order, the status is the core's `refund` (LD-0096),
+ * "Refund in progress" or "Refunded", and nothing is called outstanding. A refund table that cannot
+ * be read shows the status without a refund: the block renders in mails and PDFs, too.
  */
 class Info extends \Magento\Payment\Block\Info
 {
@@ -50,6 +55,11 @@ class Info extends \Magento\Payment\Block\Info
     private Explorer $explorer;
 
     /**
+     * @var RefundHold
+     */
+    private RefundHold $refundHold;
+
+    /**
      * @var PaymentIntent|null
      */
     private ?PaymentIntent $intent = null;
@@ -65,6 +75,7 @@ class Info extends \Magento\Payment\Block\Info
      * @param SettlementPolicy $settlementPolicy
      * @param TimezoneInterface $localeDate
      * @param Explorer $explorer
+     * @param RefundHold $refundHold
      * @param array $data
      */
     public function __construct(
@@ -73,6 +84,7 @@ class Info extends \Magento\Payment\Block\Info
         SettlementPolicy $settlementPolicy,
         TimezoneInterface $localeDate,
         Explorer $explorer,
+        RefundHold $refundHold,
         array $data = []
     ) {
         parent::__construct($context, $data);
@@ -80,6 +92,7 @@ class Info extends \Magento\Payment\Block\Info
         $this->settlementPolicy = $settlementPolicy;
         $this->localeDate = $localeDate;
         $this->explorer = $explorer;
+        $this->refundHold = $refundHold;
     }
 
     /**
@@ -156,14 +169,15 @@ class Info extends \Magento\Payment\Block\Info
             );
         }
 
-        $status = PaymentStatus::fromIntent($intent, $this->settlementPolicy);
-        $rows[(string) __('Payment status')] = $this->statusLabel($status->state());
+        $hold = $this->refundHold->shown($intent, (int) $this->getInfo()->getParentId());
+        $status = PaymentStatus::fromIntent($intent, $this->settlementPolicy, null, $hold);
+        $rows[(string) __('Payment status')] = $this->statusLabel($status);
 
         if ($intent->amountPaid !== null) {
             $rows[(string) __('Amount received')] = $this->describeReceived($intent);
 
             $shortfall = $this->settlementPolicy->shortfall($intent);
-            if ($shortfall !== null) {
+            if ($shortfall !== null && $status->state() !== PaymentStatus::REFUND) {
                 $rows[(string) __('Amount outstanding')] = $shortfall . ' ' . $asset;
             }
         }
@@ -224,12 +238,15 @@ class Info extends \Magento\Payment\Block\Info
     /**
      * The contract state as the merchant reads it
      *
-     * @param string $state
+     * @param PaymentStatus $status
      * @return string
      */
-    private function statusLabel(string $state): string
+    private function statusLabel(PaymentStatus $status): string
     {
-        return (string) match ($state) {
+        return (string) match ($status->state()) {
+            PaymentStatus::REFUND => $status->refund === PaymentStatus::HOLD_EXECUTED
+                ? __('Refunded')
+                : __('Refund in progress'),
             PaymentStatus::SETTLED => __('Settled'),
             PaymentStatus::PARTIAL => __('Partially paid'),
             PaymentStatus::WRONG_ASSET => __('Payment in the wrong asset'),

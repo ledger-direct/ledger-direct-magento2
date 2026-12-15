@@ -14,6 +14,7 @@ use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Helper\SystemConfig;
 use Hardcastle\LedgerDirect\ViewModel\PaymentPage;
 use Magento\Framework\App\Config\ScopeConfigInterface;
+use Magento\Framework\Escaper;
 use Magento\Framework\Pricing\PriceCurrencyInterface;
 use Magento\Framework\UrlInterface;
 use Magento\Framework\View\Asset\Repository;
@@ -315,6 +316,53 @@ class PaymentPageTest extends TestCase
         foreach (['amount', 'destination_account', 'destination_tag', 'payment_uri', 'rate_display', 'state'] as $key) {
             self::assertArrayNotHasKey($key, $view);
         }
+    }
+
+    /**
+     * LD-0095: the notice while a refund holds the order. The harness reads its state from
+     * data-ld-refund-notice; without data-ld-page the page script does not start, so nothing
+     * polls, and there is nothing on it to pay with.
+     *
+     * @dataProvider holds
+     */
+    #[DataProvider('holds')]
+    public function testTheRefundNoticeSaysWhichAndHasNothingToPayWith(string $hold, string $sentence): void
+    {
+        $this->store->method('getName')->willReturn('Shop');
+        $block = $this->getMockBuilder(Template::class)->disableOriginalConstructor()->onlyMethods([])->getMock();
+        $block->setData('view_model', $this->viewModel);
+        $block->setData('order_number', '000000042');
+        $block->setData('refund_hold', $hold);
+        $block->setData('order_url', 'https://shop.test/sales/guest/view');
+        $escaper = $this->createStub(Escaper::class);
+        foreach (['escapeHtml', 'escapeHtmlAttr', 'escapeUrl'] as $method) {
+            $escaper->method($method)->willReturnCallback(static fn ($text): string => htmlspecialchars((string) $text));
+        }
+
+        $html = (static function (Template $block, Escaper $escaper): string {
+            ob_start();
+            include __DIR__ . '/../../../view/frontend/templates/payment/refund-notice.phtml';
+
+            return (string) ob_get_clean();
+        })($block, $escaper);
+
+        self::assertStringContainsString('data-ld-refund-notice="' . $hold . '"', $html);
+        self::assertStringContainsString($sentence, $html);
+        self::assertStringContainsString('href="https://shop.test/sales/guest/view"', $html);
+        foreach (['data-ld-page', 'data-ld-poll', 'ld-qr', 'rHKho', 'destination', 'refresh'] as $absent) {
+            self::assertStringNotContainsString($absent, $html);
+        }
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function holds(): array
+    {
+        return [
+            'open' => [PaymentStatus::HOLD_OPEN, 'LedgerDirect.paymentPage.refundOpen'],
+            'executed' => [PaymentStatus::HOLD_EXECUTED, 'LedgerDirect.paymentPage.refundExecuted'],
+        ];
     }
 
     private function block(PaymentIntent $intent, array $info): Template

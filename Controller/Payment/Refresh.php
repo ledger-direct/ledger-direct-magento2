@@ -7,6 +7,7 @@ use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Core\Price\PriceUnavailableException;
 use Hardcastle\LedgerDirect\Service\OrderAccess;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
+use Hardcastle\LedgerDirect\Service\RefundHold;
 use InvalidArgumentException;
 use Magento\Customer\Model\Session;
 use Magento\Framework\App\Action\HttpPostActionInterface;
@@ -27,6 +28,9 @@ use Magento\Framework\Message\ManagerInterface;
  *
  * Without a price - the oracles down or disagreeing - nothing is written: the expired intent
  * stays as it was, no stale rate stands in, and the payment page says to try again.
+ *
+ * No new quote while a refund of the order's money holds the order: a tab from before the refund
+ * can still send the button, and goes back to the page, which shows the notice (LD-0095).
  */
 class Refresh implements HttpPostActionInterface
 {
@@ -71,6 +75,11 @@ class Refresh implements HttpPostActionInterface
     private ManagerInterface $messageManager;
 
     /**
+     * @var RefundHold
+     */
+    private RefundHold $refundHold;
+
+    /**
      * @param RequestInterface $request
      * @param RedirectFactory $redirectFactory
      * @param Session $customerSession
@@ -78,6 +87,7 @@ class Refresh implements HttpPostActionInterface
      * @param OrderPaymentService $orderPaymentService
      * @param SettlementPolicy $settlementPolicy
      * @param ManagerInterface $messageManager
+     * @param RefundHold $refundHold
      */
     public function __construct(
         RequestInterface $request,
@@ -86,7 +96,8 @@ class Refresh implements HttpPostActionInterface
         OrderAccess $orderAccess,
         OrderPaymentService $orderPaymentService,
         SettlementPolicy $settlementPolicy,
-        ManagerInterface $messageManager
+        ManagerInterface $messageManager,
+        RefundHold $refundHold
     ) {
         $this->request = $request;
         $this->redirectFactory = $redirectFactory;
@@ -95,6 +106,7 @@ class Refresh implements HttpPostActionInterface
         $this->orderPaymentService = $orderPaymentService;
         $this->settlementPolicy = $settlementPolicy;
         $this->messageManager = $messageManager;
+        $this->refundHold = $refundHold;
     }
 
     /**
@@ -127,9 +139,14 @@ class Refresh implements HttpPostActionInterface
             return $backToPaymentPage;
         }
 
-        if ($intent === null
-            || PaymentStatus::fromIntent($intent, $this->settlementPolicy)->state() !== PaymentStatus::EXPIRED
-        ) {
+        if ($intent === null) {
+            return $backToPaymentPage;
+        }
+
+        $hold = $this->refundHold->shown($intent, (int) $order->getEntityId());
+        $status = PaymentStatus::fromIntent($intent, $this->settlementPolicy, null, $hold);
+
+        if ($status->state() !== PaymentStatus::EXPIRED) {
             return $backToPaymentPage;
         }
 
