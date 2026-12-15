@@ -57,7 +57,14 @@ class RefundNoticeTextTest extends TestCase
         foreach (['type', 'destination', 'tag', 'asset', 'other'] as $field) {
             $kinds[] = $texts->text(RefundNotice::TRANSACTION_MISMATCH, ['field' => $field]);
         }
-        $this->assertCount(9, array_unique($kinds));
+        foreach (['not_a_tag', 'repetition_differs', 'tag_without_destination', 'other'] as $reason) {
+            $kinds[] = $texts->text(RefundNotice::TAG_INVALID, ['reason' => $reason]);
+        }
+        $this->assertCount(13, array_unique($kinds));
+        $this->assertSame(
+            'The two entries of the destination tag differ.',
+            $texts->text(RefundNotice::TAG_INVALID, ['reason' => 'repetition_differs'])
+        );
         $this->assertStringContainsString(
             str_repeat('B', 64),
             $texts->text(RefundNotice::PAID_BEFORE, ['hash' => str_repeat('B', 64), 'amount' => '1', 'tag' => ''])

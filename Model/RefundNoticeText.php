@@ -56,7 +56,7 @@ class RefundNoticeText
             RefundNotice::DESTINATION_IS_PAYING_ACCOUNT => __('The destination is your own receiving account.'),
             RefundNotice::DESTINATION_IS_ISSUER => __('The destination is the issuer of the token.'),
             RefundNotice::TAG_REQUIRED => __('The destination account requires a destination tag.'),
-            RefundNotice::TAG_INVALID => __('The destination tag is not valid.'),
+            RefundNotice::TAG_INVALID => $this->tagInvalid($context['reason'] ?? null),
             RefundNotice::SENDER_MAY_BE_SHARED => $this->shared($context['reason'] ?? null, $data('source_tag')),
             RefundNotice::CONFIRMATION_REQUIRED => __(
                 'Without a destination tag the refund needs your confirmation that the customer paid from '
@@ -140,6 +140,22 @@ class RefundNoticeText
                 'The account the payment came from may be shared by many customers. '
                 . 'No refund without a destination tag.'
             ),
+        };
+    }
+
+    /**
+     * Why a typed destination tag cannot be used
+     *
+     * @param mixed $reason not_a_tag, repetition_differs or tag_without_destination
+     * @return mixed
+     */
+    private function tagInvalid(mixed $reason): mixed
+    {
+        return match ($reason) {
+            'not_a_tag' => __('The destination tag is not a whole number between 0 and 4294967295.'),
+            'repetition_differs' => __('The two entries of the destination tag differ.'),
+            'tag_without_destination' => __('A destination tag was entered without a destination.'),
+            default => __('The destination tag is not valid.'),
         };
     }
 

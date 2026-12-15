@@ -11,6 +11,7 @@ use Hardcastle\LedgerDirect\Controller\Adminhtml\Refund\NewAction;
 use Hardcastle\LedgerDirect\Controller\Adminhtml\Refund\Preview;
 use Hardcastle\LedgerDirect\Controller\Adminhtml\RefundPageAction;
 use Hardcastle\LedgerDirect\Core\Payment\PaymentIntent;
+use Hardcastle\LedgerDirect\Core\Refund\Refund;
 use Hardcastle\LedgerDirect\Core\Refund\RefundDestination;
 use Hardcastle\LedgerDirect\Core\Refund\RefundNotice;
 use Hardcastle\LedgerDirect\Core\Refund\RefundPreview;
@@ -80,13 +81,24 @@ class RefundPagesTest extends TestCase
 
     private const HASH = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
+    /** An address a customer names, neither the sender's nor the shop's */
+    private const NAMED = 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe';
+
+    /** An account that requires a destination tag, as an exchange's does */
+    private const EXCHANGE = 'rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh';
+
     private const TYPED = [
         'purpose' => 'order_refund',
         'amount_mode' => 'asset',
         'amount' => '1.25',
         'fiat_amount' => '',
         'reason' => '"><script>alert(1)</script>',
+        'destination_mode' => 'sender',
+        'destination' => '',
+        'destination_tag' => '',
+        'destination_tag_repeat' => '',
         'own_wallet' => 'confirmed',
+        'own_wallet_named' => '',
     ];
 
     /** @var array<string, mixed> the request's parameters */
@@ -226,34 +238,43 @@ class RefundPagesTest extends TestCase
     }
 
     /**
-     * The review asks the core with the fields of this release only, renders exactly the checked
-     * values into "Create", and "Create" asks the core for the very same request
+     * The review asks the core with what applies to the account the payment came from only,
+     * renders exactly the checked values into "Create", and "Create" asks the core for the very same
+     * request
      */
     public function testTheReviewCarriesExactlyTheCheckedValuesToCreate(): void
     {
-        // A destination is no field of this release; an amount of the way not chosen is no value.
-        $this->params += ['destination' => 'rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe', 'destinationTag' => '7',
-            'destinationTagRepeat' => '7', 'destination_tag' => '7'];
-        $this->params['fiat_amount'] = '9';
+        // The sender takes no typed destination, whatever the fields still hold, and the answer about
+        // a named address does not vouch for it; an amount of the way not chosen is no value.
+        $this->params = array_merge($this->params, ['destination' => self::NAMED, 'destination_tag' => '7',
+            'destination_tag_repeat' => '7', 'destinationTag' => '7', 'own_wallet' => 'unknown',
+            'own_wallet_named' => 'confirmed', 'fiat_amount' => '9']);
 
         $this->controller(Preview::class)->execute();
         [$what, $checked] = $this->asked[0];
 
         $this->assertSame('preview', $what);
         $this->assertSame(
-            [null, null, null, '1.25', null, false, true, self::TYPED['reason'], 'clerk<a', self::HASH, '42', '12.5'],
+            [null, null, null, '1.25', null, false, false, self::TYPED['reason'], 'clerk<a', self::HASH, '42', '12.5'],
             [$checked->destination, $checked->destinationTag, $checked->destinationTagRepeat, $checked->amount,
                 $checked->fiatAmount, $checked->everything, $checked->ownWalletConfirmed, $checked->reason,
                 $checked->createdBy, $checked->sourceHash, $checked->platformReference, $checked->orderValue]
         );
+
+        $this->preview = self::preview([], needsConfirmation: false);
+        $this->params = array_merge($this->params, ['own_wallet' => 'confirmed']);
+        $this->controller(Preview::class)->execute();
+        $checked = $this->asked[1][1];
+        $this->assertTrue($checked->ownWalletConfirmed);
+        $this->assertNull($checked->destination);
 
         $this->params = $this->hiddenFields($this->render('review'), 'create');
         $this->assertSame(['form_key' => 'fk', 'order_id' => '42', 'source' => self::HASH] + self::TYPED, $this->params);
 
         $this->controller(Create::class)->execute();
 
-        $this->assertSame('create', $this->asked[1][0]);
-        $this->assertEquals($checked, $this->asked[1][1]);
+        $this->assertSame('create', $this->asked[2][0]);
+        $this->assertEquals($checked, $this->asked[2][1]);
         $this->assertSame(['sales/order/view', ['order_id' => 42, 'active_tab' => ReceivedPayments::TAB]], $this->path);
         $this->assertSame([['success',
             'The refund is created. Sign its payment request in the wallet of your receiving account.']], $this->messages);
@@ -284,26 +305,29 @@ class RefundPagesTest extends TestCase
     }
 
     /**
-     * What stands in the way is an error with what to do instead, and there is no "Create"
+     * What stands in the way says what to ask the customer for, and there is no "Create": a shared
+     * sender as an error; "I don't know" as the answer it is, not as an error
      */
     public function testARefusedPreviewOffersNoCreateAndSaysWhatToDo(): void
     {
         $cases = [
-            'shared' => [new RefundNotice(RefundNotice::SENDER_MAY_BE_SHARED, true, ['reason' => 'source_tag', 'source_tag' => 9])],
-            'not confirmed' => [new RefundNotice(RefundNotice::CONFIRMATION_REQUIRED, true)],
+            'shared' => [[new RefundNotice(RefundNotice::SENDER_MAY_BE_SHARED, true, ['reason' => 'source_tag', 'source_tag' => 9])], false],
+            'not confirmed' => [[new RefundNotice(RefundNotice::CONFIRMATION_REQUIRED, true)], true],
         ];
         $this->params['own_wallet'] = 'unknown';
-        foreach ($cases as $case => $notices) {
-            $this->preview = self::preview($notices);
+        foreach ($cases as $case => [$notices, $needsConfirmation]) {
+            $this->preview = self::preview($notices, needsConfirmation: $needsConfirmation);
             $this->controller(Preview::class)->execute();
             $html = $this->render('review');
 
-            $this->assertStringContainsString('class="message message-error"', $html, $case);
+            $this->assertSame(!$needsConfirmation, str_contains($html, 'class="message message-error"'), $case);
+            $this->assertSame($needsConfirmation, str_contains($html, 'data-ld-review-answer'), $case);
             $this->assertStringContainsString('data-ld-way-out>', $html, $case);
+            $this->assertStringContainsString('data-ld-refund-to-named', $html, $case);
             $this->assertStringContainsString('data-ld-refund-change', $html, $case);
             $this->assertStringNotContainsString('data-ld-refund-create', $html, $case);
         }
-        $this->assertStringContainsString('No refund is created now', $html);
+        $this->assertStringContainsString('No refund is created now. Ask the customer for an address', $html);
         $this->assertFalse($this->asked[1][1]->ownWalletConfirmed);
     }
 
@@ -410,7 +434,7 @@ class RefundPagesTest extends TestCase
         $this->controller(NewAction::class)->execute();
         $this->assertSame(self::TYPED, $this->block->view()['values']);
         $html = $this->render('form');
-        $this->assertSame(3, substr_count($html, ' checked'));
+        $this->assertSame(4, substr_count($html, ' checked'));
         $this->assertStringNotContainsString('<script', $html);
         $this->assertStringContainsString('&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;</textarea>', $html);
     }
@@ -421,43 +445,7 @@ class RefundPagesTest extends TestCase
      */
     public function testACreateTheReviewWouldHaveRefusedIsRefusedByTheCore(): void
     {
-        $refunds = new InMemoryRefundRepository();
-        $payments = new InMemoryXrplTransactionRepository();
-        $payment = ['hash' => self::HASH, 'TransactionType' => 'Payment', 'Account' => self::$customer,
-            'Destination' => self::$merchant, 'DestinationTag' => 4711, 'Amount' => '1500000'];
-        $meta = ['TransactionResult' => 'tesSUCCESS', 'delivered_amount' => '1500000'];
-        $payments->saveTransactions([new XrplTransaction('testnet', '22475065', self::HASH, 'C0000FA000010001',
-            self::$customer, self::$merchant, 4711, 848500511, $meta, $payment)]);
-        // A node that knows the payment, and two accounts that ask for no tag
-        $node = new class ($payment + ['meta' => $meta, 'validated' => true, 'ledger_index' => 22_475_065]) extends StubHttpClient {
-            public function __construct(private readonly array $payment)
-            {
-                parent::__construct();
-            }
-
-            public function sendRequest(RequestInterface $request): ResponseInterface
-            {
-                $call = json_decode((string) $request->getBody(), true);
-                $result = match ($call['method']) {
-                    'tx' => $this->payment,
-                    'account_info' => ['account_data' => ['Account' => $call['params'][0]['account'],
-                        'Balance' => '50000000', 'Flags' => 0, 'Sequence' => 7]],
-                    default => ['transactions' => [], 'marker' => null,
-                        'state' => ['validated_ledger' => ['seq' => 22_475_500]]],
-                };
-
-                return new Response(200, [], json_encode(['result' => $result + ['status' => 'success']]));
-            }
-        };
-        $this->facade = new RefundFacade(
-            $this->inMemoryRefundServices(['XRPL' => $refunds], ['XRPL' => $payments], null, $node),
-            $this->orderPayments,
-            $this->createStub(RefundNotifier::class),
-            new Explorer(),
-            new NullLogger(),
-            $this->createStub(RefundBooking::class),
-            $this->createStub(LockManagerInterface::class)
-        );
+        $refunds = $this->theCore();
         $this->params['own_wallet'] = 'unknown';
 
         $this->controller(Preview::class)->execute();
@@ -487,6 +475,450 @@ class RefundPagesTest extends TestCase
     }
 
     /**
+     * The form offers both destinations with neither chosen and nothing of the payment in the
+     * fields of a named one; each destination has its own question about a wallet without a tag
+     */
+    public function testTheFormOffersBothDestinationsWithNothingOfThePaymentFilledIn(): void
+    {
+        $this->isPost = false;
+        $this->controller(NewAction::class)->execute();
+        $html = $this->render('form');
+
+        $this->assertStringContainsString('name="destination_mode" value="sender">', $html);
+        $this->assertStringContainsString('name="destination_mode" value="named">', $html);
+        foreach (['destination', 'destination_tag', 'destination_tag_repeat'] as $field) {
+            $this->assertSame([''], $this->inputValues($html, $field), $field);
+        }
+        $this->assertStringContainsString('data-ld-question="own_wallet"', $html);
+        $this->assertStringContainsString('data-ld-question="own_wallet_named"', $html);
+        $this->assertStringContainsString(
+            'Did the customer name this address as a wallet of their own that needs no destination tag?',
+            $html
+        );
+        $this->assertStringNotContainsString('checked', $html);
+    }
+
+    /**
+     * A named address and its tags go to the core as typed, the tag twice, and an answer about a
+     * wallet without a tag vouches for nothing where a tag was typed; the review carries exactly
+     * that on to "Create", which asks for the very same request
+     */
+    public function testANamedDestinationGoesOnAsTyped(): void
+    {
+        $this->params = array_merge($this->params, ['destination_mode' => 'named', 'destination' => ' ' . self::NAMED . ' ',
+            'destination_tag' => ' 0042', 'destination_tag_repeat' => '42 ', 'own_wallet_named' => 'confirmed']);
+        $this->preview = self::preview([], self::NAMED, 42, RefundDestination::ORIGIN_STATED, false);
+
+        $this->controller(Preview::class)->execute();
+        $checked = $this->asked[0][1];
+        $this->assertSame(
+            [' ' . self::NAMED . ' ', ' 0042', '42 ', false],
+            [$checked->destination, $checked->destinationTag, $checked->destinationTagRepeat, $checked->ownWalletConfirmed]
+        );
+
+        $hidden = $this->hiddenFields($this->render('review'), 'create');
+        $this->assertSame(
+            ['named', ' ' . self::NAMED . ' ', ' 0042', '42 ', '', ''],
+            [$hidden['destination_mode'], $hidden['destination'], $hidden['destination_tag'],
+                $hidden['destination_tag_repeat'], $hidden['own_wallet'], $hidden['own_wallet_named']]
+        );
+
+        $this->params = $hidden;
+        $this->controller(Create::class)->execute();
+        $this->assertEquals($checked, $this->asked[1][1]);
+    }
+
+    /**
+     * The question about a wallet without a tag is required about the sender, and about a named
+     * address only where both tag fields are empty, each in its own field: the answer to the other
+     * one vouches for nothing. A destination has to be chosen, and a named one needs an address:
+     * passed on blank, the core would pay the sender back.
+     */
+    public function testTheOwnWalletQuestionIsRequiredOnlyWhereItApplies(): void
+    {
+        $named = ['destination_mode' => 'named', 'destination' => self::NAMED, 'own_wallet' => 'confirmed'];
+        $fox = "\u{1F98A}";
+        $cases = [
+            'sender, unanswered' => [['own_wallet' => '', 'own_wallet_named' => 'confirmed'],
+                ['Answer whether the customer paid from a wallet of their own.']],
+            'named without a tag, only the sender answered' => [$named,
+                ['Answer whether the customer named this address as a wallet of their own that needs no destination tag.']],
+            'named without a tag, confirmed' => [$named + ['own_wallet_named' => 'confirmed'], true],
+            'named without a tag, blank tags' => [$named + ['destination_tag' => '  ', 'destination_tag_repeat' => ' ',
+                'own_wallet_named' => 'confirmed'], true],
+            'named without a tag, unknown' => [$named + ['own_wallet_named' => 'unknown'], false],
+            'named with a tag in one field' => [$named + ['destination_tag_repeat' => '7', 'own_wallet_named' => 'confirmed'], false],
+            'named without an address' => [['destination' => '  '] + $named + ['own_wallet_named' => 'confirmed'],
+                ['Enter the address the customer named.']],
+            'named, an address the record cannot hold' => [['destination' => 'r' . $fox] + $named + ['own_wallet_named' => 'confirmed'],
+                ['The address has characters the refund record cannot hold.']],
+            'named, tags the record cannot hold' => [$named + ['destination_tag' => $fox, 'destination_tag_repeat' => $fox],
+                ['The destination tag has characters the refund record cannot hold.']],
+            'no destination' => [['destination_mode' => ''], ['Choose where the refund is paid back to.']],
+            'a destination not offered' => [['destination_mode' => 'Named'], ['Choose where the refund is paid back to.']],
+            'a list for a destination' => [['destination_mode' => ['named']], ['Choose where the refund is paid back to.']],
+        ];
+        $base = $this->params;
+        foreach ($cases as $case => [$posted, $expected]) {
+            $this->params = array_merge($base, $posted);
+            $this->asked = [];
+            $this->messages = [];
+
+            $this->controller(Preview::class)->execute();
+            if (is_bool($expected)) {
+                $this->assertSame([], $this->block->view()['problems'], $case);
+                $this->assertSame($expected, $this->asked[0][1]->ownWalletConfirmed, $case);
+                continue;
+            }
+            $this->assertSame($expected, array_map('strval', $this->block->view()['problems']), $case);
+            $this->controller(Create::class)->execute();
+            $this->assertSame(array_map(static fn (string $text): array => ['error', $text], $expected), $this->messages, $case);
+            $this->assertSame([], $this->asked, $case);
+        }
+    }
+
+    /**
+     * A named destination is shown to compare as the core read it, the tag as the core read it, and
+     * "Create" is offered only with that view: not where the core read the sender, nor where a
+     * typed tag was read as none, nor where something stands in the way. Without it, what was typed
+     * stays in view as typed.
+     */
+    public function testANamedDestinationIsCreatedOnlyAsItWasShownToCompare(): void
+    {
+        $this->params = array_merge($this->params, ['destination_mode' => 'named', 'destination' => self::NAMED,
+            'destination_tag' => '0042', 'destination_tag_repeat' => '0042']);
+        $stated = RefundDestination::ORIGIN_STATED;
+        $cases = [
+            'read as named' => [self::preview([new RefundNotice(RefundNotice::CHECK_TAG_IN_WALLET, false)], self::NAMED, 42, $stated, false), true],
+            'read as the sender' => [self::preview([], self::$customer, null, RefundDestination::ORIGIN_SENDER, false), false],
+            'read as the sender, with a tag' => [self::preview([], self::$customer, 42, RefundDestination::ORIGIN_SENDER, false), false],
+            'a typed tag read as none' => [self::preview([], self::NAMED, null, $stated, false), false],
+            'something in the way' => [self::preview([new RefundNotice(RefundNotice::DESTINATION_NOT_ACTIVATED, true)], self::NAMED, 42, $stated, false), false],
+        ];
+        foreach ($cases as $case => [$preview, $compare]) {
+            $this->preview = $preview;
+            $this->controller(Preview::class)->execute();
+            $html = $this->render('review');
+
+            $this->assertSame($compare, str_contains($html, 'data-ld-review-compare'), $case);
+            $this->assertSame($compare, str_contains($html, 'data-ld-refund-create'), $case);
+            $this->assertSame($compare ? 1 : 0, substr_count($html, 'data-ld-review-destination'), $case);
+            $this->assertSame($compare ? 1 : 0, substr_count($html, 'data-ld-review-tag'), $case);
+            $this->assertSame($compare ? [] : [self::NAMED, '0042', '0042'], $this->enteredShown($html), $case);
+            if ($compare) {
+                $this->assertStringContainsString('<code>42</code>', $html, 'the tag as the core read it');
+                $this->assertStringContainsString('Compare with the customer&#039;s message', $html);
+                $this->assertStringContainsString('Check both character by character before you create it.', $html);
+                $this->assertSame(['check_tag_in_wallet'], $this->noticesShown($html));
+            }
+        }
+    }
+
+    /**
+     * A typed tag the core could not read is a mistake to correct, with its reason, and not "no
+     * tag": neither the question about a wallet without one nor its missing answer is listed. What
+     * was typed stays in view.
+     */
+    public function testATagTheCoreCouldNotReadIsToBeCorrected(): void
+    {
+        $refunds = $this->theCore();
+        $cases = [
+            'repetition_differs' => ['42', '24', 'The two entries of the destination tag differ.'],
+            'not_a_tag' => ['4x', '4x', 'The destination tag is not a whole number between 0 and 4294967295.'],
+        ];
+        foreach ($cases as $reason => [$tag, $repeat, $text]) {
+            $this->params = array_merge($this->params, ['destination_mode' => 'named', 'destination' => self::NAMED,
+                'destination_tag' => $tag, 'destination_tag_repeat' => $repeat]);
+            $this->controller(Preview::class)->execute();
+            $html = $this->render('review');
+
+            $this->assertSame([RefundNotice::TAG_INVALID, RefundNotice::CONFIRMATION_REQUIRED], array_map(
+                static fn (RefundNotice $notice): string => $notice->code,
+                $this->block->view()['preview']->blockers()
+            ), $reason);
+            $this->assertSame(['tag_invalid'], $this->noticesShown($html), $reason);
+            $this->assertStringContainsString($text, $html, $reason);
+            $this->assertStringNotContainsString('data-ld-review-answer', $html, $reason);
+            $this->assertStringNotContainsString('data-ld-review-tag', $html, $reason);
+            $this->assertSame([self::NAMED, $tag, $repeat], $this->enteredShown($html), $reason);
+            $this->assertStringNotContainsString('data-ld-way-out', $html, $reason);
+            $this->assertStringNotContainsString('data-ld-refund-create', $html, $reason);
+        }
+        $this->assertSame([], $refunds->findBySource('testnet', self::HASH));
+    }
+
+    /**
+     * Where asking the customer would mend a refusal, the review says what to ask for: an address
+     * and a tag for the sender, with the way to the form for one; the tag for an address the
+     * customer named, or another address where that is the account the payment came from. "No
+     * refund is created now" only where the merchant said "I don't know" to the core's question.
+     */
+    public function testEachWayOutSaysWhatToAskTheCustomerFor(): void
+    {
+        $stated = RefundDestination::ORIGIN_STATED;
+        $named = ['destination_mode' => 'named', 'destination' => self::$customer, 'own_wallet' => '',
+            'own_wallet_named' => 'confirmed'];
+        $shared = static fn (array $context): array => [new RefundNotice(RefundNotice::SENDER_MAY_BE_SHARED, true,
+            ['sender' => self::$customer] + $context)];
+        $unconfirmed = [new RefundNotice(RefundNotice::CONFIRMATION_REQUIRED, true)];
+        $toSender = 'Ask the customer for an address and a destination tag to pay back to, and enter both as an '
+            . 'address the customer named.';
+        $cases = [
+            'sender, shared' => [['own_wallet' => 'unknown'], self::preview($shared(['reason' => 'source_tag',
+                'source_tag' => '9']), needsConfirmation: false, sourceTag: 9), $toSender, true],
+            'sender, unknown' => [['own_wallet' => 'unknown'], self::preview($unconfirmed),
+                'No refund is created now. ' . $toSender, true],
+            'named sender, source tag' => [$named, self::preview($shared(['reason' => 'source_tag', 'source_tag' => '9']),
+                self::$customer, null, $stated, false, 9), 'This address is the account the payment came from. Ask the '
+                . 'customer for the destination tag that goes with it (9, the payment\'s source tag, may be it: ask, do '
+                . 'not assume), or for another address.', false],
+            'named sender, a tag required' => [$named, self::preview($shared(['reason' => 'requires_tag']), self::$customer,
+                null, $stated, false), 'This address is the account the payment came from. Ask the customer for the '
+                . 'destination tag that goes with it, or for another address.', false],
+            'named, a tag required' => [['destination' => self::EXCHANGE] + $named, self::preview([new RefundNotice(
+                RefundNotice::TAG_REQUIRED, true)], self::EXCHANGE, null, $stated, false),
+                'Ask the customer for the destination tag of this address.', false],
+            'named, unknown' => [['destination' => self::NAMED, 'own_wallet_named' => 'unknown'] + $named,
+                self::preview($unconfirmed, self::NAMED, null, $stated),
+                'No refund is created now. Ask the customer for the destination tag of this address.', false],
+            'named, unknown, no address' => [['destination' => 'rNotAnAddress', 'own_wallet_named' => 'unknown'] + $named,
+                new RefundPreview([new RefundNotice(RefundNotice::DESTINATION_INVALID, true)], LedgerAmount::native('1.25'),
+                    '1.5', null, null, $stated, self::$merchant, false, null), null, false],
+        ];
+        $base = $this->params;
+        foreach ($cases as $case => [$posted, $preview, $text, $toNamed]) {
+            $this->params = array_merge($base, $posted);
+            $this->preview = $preview;
+            $this->controller(Preview::class)->execute();
+            $html = $this->render('review');
+
+            $this->assertSame($text, $this->wayOutText($html), $case);
+            $this->assertSame($toNamed, str_contains($html, 'data-ld-refund-to-named'), $case);
+            $this->assertStringNotContainsString('data-ld-refund-create', $html, $case);
+        }
+
+        // The way to an address the customer named: the form with that chosen, its fields empty, no answer given.
+        $this->params = array_merge($base, ['own_wallet' => 'unknown']);
+        $this->preview = $cases['sender, shared'][1];
+        $this->controller(Preview::class)->execute();
+        $this->params = $this->hiddenFields($this->render('review'), 'to-named');
+        $this->assertSame(['form_key' => 'fk', 'order_id' => '42', 'source' => self::HASH]
+            + array_merge(self::TYPED, ['destination_mode' => 'named', 'own_wallet' => '']), $this->params);
+        $this->controller(NewAction::class)->execute();
+        $this->isPost = false;
+        $this->controller(NewAction::class)->execute();
+        $html = $this->render('form');
+
+        $this->assertStringContainsString('name="destination_mode" value="named" checked>', $html);
+        $this->assertSame(3, substr_count($html, ' checked>'), 'purpose, amount and the destination, no answer');
+        foreach (['destination', 'destination_tag', 'destination_tag_repeat'] as $field) {
+            $this->assertSame([''], $this->inputValues($html, $field), $field);
+        }
+    }
+
+    /**
+     * The source tag the payment carried is shown on the review as a hint, and no field holds it:
+     * not on the review, not on the form the way out leads to
+     */
+    public function testASourceTagIsAHintAndNeverInAField(): void
+    {
+        $this->theCore([], 9);
+        $this->params['own_wallet'] = 'unknown';
+
+        $this->controller(Preview::class)->execute();
+        $html = $this->render('review');
+
+        $this->assertSame(['sender_may_be_shared'], $this->noticesShown($html));
+        $this->assertStringContainsString('<code>9</code>', $html);
+        $this->assertStringContainsString('(a hint only; it is not used as destination tag)', $html);
+        $this->assertNotContains('9', $this->inputValues($html));
+
+        $this->params = $this->hiddenFields($html, 'to-named');
+        $this->controller(NewAction::class)->execute();
+        $this->isPost = false;
+        $this->controller(NewAction::class)->execute();
+        $form = $this->render('form');
+        $this->assertNotContains('9', $this->inputValues($form));
+        $this->assertStringNotContainsString('value="9"', $form);
+    }
+
+    /**
+     * "Create" with a named destination the review would have refused, posted all the same, is
+     * refused by the core, and no refund exists
+     */
+    public function testAForgedCreateWithANamedDestinationIsRefusedByTheCore(): void
+    {
+        $refunds = $this->theCore([self::EXCHANGE => 0x00020000]);
+        $named = ['destination_mode' => 'named', 'destination' => self::NAMED];
+        $cases = [
+            'the tags differ' => [$named + ['destination_tag' => '7', 'destination_tag_repeat' => '8'],
+                'The two entries of the destination tag differ.'],
+            'the shop\'s own account' => [['destination' => self::$merchant, 'own_wallet_named' => 'confirmed'] + $named,
+                'The destination is your own receiving account.'],
+            'an account that requires a tag' => [['destination' => self::EXCHANGE, 'own_wallet_named' => 'confirmed'] + $named,
+                'The destination account requires a destination tag.'],
+            'the sender, which carried no tag, with no answer' => [['destination' => self::$customer,
+                'own_wallet_named' => 'unknown'] + $named, 'Without a destination tag the refund needs your '
+                . 'confirmation that the customer paid from a wallet of their own.'],
+        ];
+        $base = $this->params;
+        foreach ($cases as $case => [$posted, $text]) {
+            $this->params = array_merge($base, $posted);
+            $this->messages = [];
+
+            $this->controller(Preview::class)->execute();
+            $this->assertStringNotContainsString('data-ld-refund-create', $this->render('review'), $case);
+            $this->controller(Create::class)->execute();
+
+            $this->assertContains(['error', $text], $this->messages, $case);
+            $this->assertSame(['ledgerdirect/refund/new', ['order_id' => '42', 'source' => self::HASH]], $this->path, $case);
+        }
+        $this->assertSame([], $refunds->findBySource('testnet', self::HASH));
+    }
+
+    /**
+     * A named destination is created as it was compared: with the tag typed twice, or without one
+     * where the merchant vouched for that address; each is made known to whoever may edit orders
+     */
+    public function testANamedDestinationIsCreatedAndMadeKnown(): void
+    {
+        $told = [];
+        $notifier = $this->createMock(RefundNotifier::class);
+        $notifier->expects($this->exactly(2))->method('destinationEntered')->willReturnCallback(
+            function (Refund $refund) use (&$told): void {
+                $told[] = $refund;
+            }
+        );
+        $refunds = $this->theCore([], null, $notifier);
+        $cases = [
+            'with a tag' => [['destination' => self::NAMED, 'destination_tag' => '7', 'destination_tag_repeat' => '7'],
+                '<code>7</code>', null],
+            'without a tag, vouched for' => [['destination' => self::EXCHANGE, 'own_wallet_named' => 'confirmed'],
+                '<strong>none</strong>', RefundDestination::ATTESTATION_OWN_WALLET],
+        ];
+        $base = array_merge($this->params, ['destination_mode' => 'named', 'amount' => '0.1', 'own_wallet' => 'confirmed']);
+        foreach ($cases as $case => [$posted, $tag, $attestation]) {
+            $this->params = array_merge($base, $posted);
+            $this->controller(Preview::class)->execute();
+            $html = $this->render('review');
+
+            $this->assertStringContainsString('data-ld-review-compare', $html, $case);
+            $this->assertStringContainsString($tag, $html, $case);
+            $this->assertSame($attestation !== null, str_contains(
+                $html,
+                'Yes, the customer said explicitly: their own wallet, no tag needed'
+            ), $case);
+            $this->params = $this->hiddenFields($html, 'create');
+            $this->controller(Create::class)->execute();
+            $this->assertSame('success', $this->messages[array_key_last($this->messages)][0], $case);
+        }
+
+        $created = $refunds->findBySource('testnet', self::HASH);
+        $this->assertCount(2, $created);
+        $this->assertSame([[self::NAMED, 7, null], [self::EXCHANGE, null, RefundDestination::ATTESTATION_OWN_WALLET]], array_map(
+            static fn (Refund $refund): array => [$refund->destination->account, $refund->destination->tag,
+                $refund->destination->attestation],
+            $created
+        ));
+        $this->assertSame([RefundDestination::ORIGIN_STATED, RefundDestination::ORIGIN_STATED], array_map(
+            static fn (Refund $refund): string => $refund->destination->origin,
+            $told
+        ));
+        $this->assertSame(['clerk<a', 'clerk<a'], array_map(static fn (Refund $refund): string => $refund->createdBy, $told));
+    }
+
+    /**
+     * A hostile address and tag are escaped wherever they show: in the compare view, as typed where
+     * the core refuses them, in the fields the review carries on, and in the form "Change" leads
+     * back to
+     */
+    public function testAHostileAddressAndTagAreEscaped(): void
+    {
+        $hostile = '"><script>alert(2)</script>';
+        $this->params = array_merge($this->params, ['destination_mode' => 'named', 'destination' => $hostile,
+            'destination_tag' => $hostile, 'destination_tag_repeat' => $hostile]);
+        // No core reads such an address; this preview does, so that the compare view shows it.
+        $this->preview = self::preview([], $hostile, 7, RefundDestination::ORIGIN_STATED, false);
+
+        $this->controller(Preview::class)->execute();
+        $html = $this->render('review');
+
+        $this->assertStringNotContainsString('<script', $html);
+        $this->assertStringContainsString('&quot;&gt;&lt;script&gt;alert(2)&lt;/script&gt;</code>', $html);
+        $hidden = $this->hiddenFields($html, 'change');
+        $this->assertSame([$hostile, $hostile, $hostile], [$hidden['destination'], $hidden['destination_tag'],
+            $hidden['destination_tag_repeat']]);
+
+        $this->preview = self::preview([new RefundNotice(RefundNotice::DESTINATION_INVALID, true)], null, null,
+            RefundDestination::ORIGIN_STATED, false);
+        $this->controller(Preview::class)->execute();
+        $refused = $this->render('review');
+        $this->assertStringNotContainsString('<script', $refused);
+        $this->assertSame([$hostile, $hostile, $hostile], $this->enteredShown($refused));
+
+        $this->params = $hidden;
+        $this->controller(NewAction::class)->execute();
+        $this->isPost = false;
+        $this->controller(NewAction::class)->execute();
+        $form = $this->render('form');
+        $this->assertStringNotContainsString('<script', $form);
+        foreach (['destination', 'destination_tag', 'destination_tag_repeat'] as $field) {
+            $this->assertSame([$hostile], $this->inputValues($form, $field), $field);
+        }
+    }
+
+    /**
+     * The facade over the core with tables in memory and a node that knows the payment: the
+     * accounts as their flags say, the payment with a source tag if it carried one
+     *
+     * @param array<string, int> $flags an account's flags; none for every other
+     * @return InMemoryRefundRepository the refunds the core stores
+     */
+    private function theCore(array $flags = [], ?int $sourceTag = null, ?RefundNotifier $notifier = null): InMemoryRefundRepository
+    {
+        $refunds = new InMemoryRefundRepository();
+        $payments = new InMemoryXrplTransactionRepository();
+        $payment = ['hash' => self::HASH, 'TransactionType' => 'Payment', 'Account' => self::$customer,
+            'Destination' => self::$merchant, 'DestinationTag' => 4711, 'Amount' => '1500000']
+            + ($sourceTag === null ? [] : ['SourceTag' => $sourceTag]);
+        $meta = ['TransactionResult' => 'tesSUCCESS', 'delivered_amount' => '1500000'];
+        $payments->saveTransactions([new XrplTransaction('testnet', '22475065', self::HASH, 'C0000FA000010001',
+            self::$customer, self::$merchant, 4711, 848500511, $meta, $payment)]);
+        $node = new class ($payment + ['meta' => $meta, 'validated' => true, 'ledger_index' => 22_475_065], $flags) extends StubHttpClient {
+            public function __construct(private readonly array $payment, private readonly array $flags)
+            {
+                parent::__construct();
+            }
+
+            public function sendRequest(RequestInterface $request): ResponseInterface
+            {
+                $call = json_decode((string) $request->getBody(), true);
+                $account = $call['params'][0]['account'] ?? '';
+                $result = match ($call['method']) {
+                    'tx' => $this->payment,
+                    'account_info' => ['account_data' => ['Account' => $account, 'Balance' => '50000000',
+                        'Flags' => $this->flags[$account] ?? 0, 'Sequence' => 7]],
+                    default => ['transactions' => [], 'marker' => null,
+                        'state' => ['validated_ledger' => ['seq' => 22_475_500]]],
+                };
+
+                return new Response(200, [], json_encode(['result' => $result + ['status' => 'success']]));
+            }
+        };
+        $this->facade = new RefundFacade(
+            $this->inMemoryRefundServices(['XRPL' => $refunds], ['XRPL' => $payments], null, $node),
+            $this->orderPayments,
+            $notifier ?? $this->createStub(RefundNotifier::class),
+            new Explorer(),
+            new NullLogger(),
+            $this->createStub(RefundBooking::class),
+            $this->createStub(LockManagerInterface::class)
+        );
+
+        return $refunds;
+    }
+
+    /**
      * The hidden fields of one of the review's forms, as a browser posts them
      *
      * @return array<string, string>
@@ -501,6 +933,67 @@ class RefundPagesTest extends TestCase
         }
 
         return $fields;
+    }
+
+    /**
+     * The values of the inputs named so, or of all of them
+     *
+     * @return list<string>
+     */
+    private function inputValues(string $html, ?string $name = null): array
+    {
+        $document = new \DOMDocument();
+        @$document->loadHTML('<?xml encoding="utf-8"?>' . $html);
+        $values = [];
+        $query = $name === null ? '//input' : '//input[@name="' . $name . '"]';
+        foreach ((new \DOMXPath($document))->query($query) as $input) {
+            $values[] = $input->getAttribute('value');
+        }
+
+        return $values;
+    }
+
+    /**
+     * The values the review shows as typed, in their order
+     *
+     * @return list<string>
+     */
+    private function enteredShown(string $html): array
+    {
+        preg_match_all('~<tr data-ld-review-entered>\s*<th>[^<]*</th>\s*<td><code>([^<]*)</code>~', $html, $found);
+
+        return array_map(static fn (string $value): string => html_entity_decode($value, ENT_QUOTES), $found[1]);
+    }
+
+    /**
+     * The codes of the notices the review lists, in their order
+     *
+     * @return list<string>
+     */
+    private function noticesShown(string $html): array
+    {
+        preg_match_all('/data-ld-notice="([^"]+)"/', $html, $codes);
+
+        return $codes[1];
+    }
+
+    /**
+     * The sentence of the review's way out, without its button; null where there is none
+     */
+    private function wayOutText(string $html): ?string
+    {
+        $document = new \DOMDocument();
+        @$document->loadHTML('<?xml encoding="utf-8"?>' . $html);
+        $box = (new \DOMXPath($document))->query('//div[@data-ld-way-out]')->item(0);
+        if ($box === null) {
+            return null;
+        }
+        $text = '';
+        foreach ($box->childNodes as $node) {
+            $text .= $node instanceof \DOMText ? $node->textContent : '';
+        }
+
+        return trim($text);
     }
 
     /**
@@ -534,10 +1027,16 @@ class RefundPagesTest extends TestCase
         ]]];
     }
 
-    private static function preview(array $notices): RefundPreview
-    {
-        return new RefundPreview($notices, LedgerAmount::native('1.25'), '1.5', self::$customer, null,
-            RefundDestination::ORIGIN_SENDER, self::$merchant, true, null);
+    private static function preview(
+        array $notices,
+        ?string $destination = null,
+        ?int $tag = null,
+        string $origin = RefundDestination::ORIGIN_SENDER,
+        bool $needsConfirmation = true,
+        ?int $sourceTag = null
+    ): RefundPreview {
+        return new RefundPreview($notices, LedgerAmount::native('1.25'), '1.5', $destination ?? self::$customer, $tag,
+            $origin, self::$merchant, $needsConfirmation, $sourceTag);
     }
 
     private function controller(string $class): RefundPageAction
@@ -632,7 +1131,8 @@ class RefundPagesTest extends TestCase
         $formKey = $this->createStub(FormKey::class);
         $formKey->method('getFormKey')->willReturn('fk');
 
-        return new PageBlock($this->createStub(BlockContext::class), $url, $formKey, new RefundNoticeText(), $this->presenter());
+        return new PageBlock($this->createStub(BlockContext::class), $url, $formKey, new RefundNoticeText(), $this->presenter(),
+            new RefundForm(new RefundInput($this->orderPayments, $this->createStub(RefundFacade::class))));
     }
 
     private function presenter(): Presenter
