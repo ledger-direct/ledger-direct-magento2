@@ -37,8 +37,8 @@ use Throwable;
  * - **Full or partial is the core's answer,** in tokens. A full refund credits what is left of the
  *   order, whatever it is worth (plan D7): it can be worth more when the customer paid more than
  *   was asked or part was credited by hand. A partial one credits its value in the order's
- *   currency (plan D8). While another executed refund of the order's money waits for its booking,
- *   a full one credits its own value too, and the last one booked what is left: each credit memo
+ *   currency (plan D8). While another executed refund of the order's money waits for its credit
+ *   memo, a full one credits its own value too, and the last one what is left: each credit memo
  *   matches its transaction. The credit memo is over that amount only: no item, no shipping,
  *   nothing back to stock. Magento sets the state; the order stays processing while it can still
  *   ship.
@@ -330,7 +330,7 @@ class RefundBooking
         }
 
         $last = $overview->orderRefundState === PaymentOverview::ORDER_REFUND_FULL
-            && !$this->othersAwaitBooking($overview, $refund);
+            && !$this->othersAwaitCredit($overview, $refund, $order);
         $made = $this->creditmemoOf($order, (string) $refund->executedHash);
 
         if ($made !== null) {
@@ -371,16 +371,19 @@ class RefundBooking
     }
 
     /**
-     * Whether another executed refund of the order's money still waits for its booking
+     * Whether another executed refund of the order's money still waits for its credit memo
      *
      * Read from the overview that said full: it counts the same refunds. An order's refunds are
-     * booked one at a time under its lock, so the last one sees none waiting.
+     * booked one at a time under its lock, so the last one sees none waiting. One whose credit memo
+     * was made by a booking that failed after it waits for its booking only: it credits nothing
+     * more when that is tried again, so it keeps no other refund from crediting what is left.
      *
      * @param PaymentOverview $overview
      * @param Refund $refund
+     * @param Order $order
      * @return bool
      */
-    private function othersAwaitBooking(PaymentOverview $overview, Refund $refund): bool
+    private function othersAwaitCredit(PaymentOverview $overview, Refund $refund, Order $order): bool
     {
         foreach ($overview->payments as $payment) {
             foreach ($payment->inQuotedAsset ? $payment->refunds : [] as $other) {
@@ -388,6 +391,7 @@ class RefundBooking
                     && $other->purpose === Refund::PURPOSE_ORDER_REFUND
                     && $other->isExecuted()
                     && !$other->isBooked()
+                    && $this->creditmemoOf($order, (string) $other->executedHash) === null
                 ) {
                     return true;
                 }

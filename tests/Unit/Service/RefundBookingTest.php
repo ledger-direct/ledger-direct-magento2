@@ -219,6 +219,30 @@ class RefundBookingTest extends TestCase
     }
 
     /**
+     * 20.00 credited by hand, refunds worth 40.00 and 60.00: the first booking makes its credit
+     * memo and fails after it. The second is the last to credit, as the first will credit nothing
+     * more, and credits the 40.00 left; the first, tried again, books its own credit memo.
+     */
+    public function testARefundWhoseCreditMemoIsMadeButNotBookedLeavesTheRestToTheOther(): void
+    {
+        $this->order = ['can_ship' => false, 'base_total_refunded' => '20.0000'] + $this->order;
+        $first = $this->executed(1, '16');
+        $second = $this->executed(2, '24');
+
+        $this->whenCopying = static fn () => throw new RuntimeException('Deadlock found');
+        $this->assertFalse($this->book($first)->isBooked());
+        $this->whenCopying = null;
+        $this->book($second);
+        $this->book($first);
+
+        $this->assertSame(
+            [[self::hash(1), '40.00'], [self::hash(2), '40.00']],
+            array_map(static fn (array $m): array => [$m['transaction_id'], $m['adjustment_positive']], $this->creditmemos)
+        );
+        $this->assertSame('100.0000', $this->order['base_total_refunded']);
+    }
+
+    /**
      * Plan D8: what the tokens delivered are worth at the order's own rate, rounded down
      */
     public function testAPartialRefundCreditsItsValueInTheOrdersCurrencyRoundedDown(): void
