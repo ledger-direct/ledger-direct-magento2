@@ -8,12 +8,19 @@ use Magento\Backend\Model\Session;
  * What was typed into the refund form, kept in the admin's session for the way back to the form
  *
  * "Change" on the review and a refusal of "Create" both lead back to the form with what was typed,
- * never through the address. The values belong to one order and one payment and are read once: the
- * form opened afresh shows nothing chosen.
+ * never through the address. A draft belongs to one order and one payment, so the form of another
+ * payment, opened in a second tab meanwhile, neither shows nor takes it. Each is read once: the
+ * form opened afresh shows nothing chosen. A session keeps a few drafts; the oldest goes first, so
+ * those whose redirect was never followed do not pile up.
  */
 class RefundDraft
 {
-    private const KEY = 'ledger_direct_refund_draft';
+    /**
+     * The most drafts a session keeps
+     */
+    public const MAX_DRAFTS = 10;
+
+    private const KEY = 'ledger_direct_refund_drafts';
 
     /**
      * @var Session
@@ -29,7 +36,7 @@ class RefundDraft
     }
 
     /**
-     * Keeps the form's values for the form of this order's payment
+     * Keeps the form's values for the form of this order's payment, in place of an earlier one
      *
      * @param string $orderId
      * @param string $source the payment's hash
@@ -38,11 +45,16 @@ class RefundDraft
      */
     public function keep(string $orderId, string $source, array $values): void
     {
-        $this->session->setData(self::KEY, ['for' => $orderId . ' ' . $source, 'values' => $values]);
+        $drafts = $this->drafts();
+        $key = $this->key($orderId, $source);
+        unset($drafts[$key]);
+        $drafts[$key] = $values;
+
+        $this->session->setData(self::KEY, array_slice($drafts, -self::MAX_DRAFTS, null, true));
     }
 
     /**
-     * The values kept for this order's payment, once; nothing for any other
+     * The values kept for this order's payment, once; the drafts of other payments stay
      *
      * @param string $orderId
      * @param string $source
@@ -50,12 +62,42 @@ class RefundDraft
      */
     public function take(string $orderId, string $source): array
     {
-        $draft = $this->session->getData(self::KEY, true);
-        if (!is_array($draft) || ($draft['for'] ?? null) !== $orderId . ' ' . $source
-            || !is_array($draft['values'] ?? null)) {
+        $drafts = $this->drafts();
+        $key = $this->key($orderId, $source);
+        if (!array_key_exists($key, $drafts)) {
             return [];
         }
 
-        return array_intersect_key(array_filter($draft['values'], 'is_string'), array_flip(RefundForm::FIELDS));
+        $values = $drafts[$key];
+        unset($drafts[$key]);
+        $this->session->setData(self::KEY, $drafts);
+
+        return is_array($values)
+            ? array_intersect_key(array_filter($values, 'is_string'), array_flip(RefundForm::FIELDS))
+            : [];
+    }
+
+    /**
+     * The drafts in the session, oldest first
+     *
+     * @return array<string, mixed>
+     */
+    private function drafts(): array
+    {
+        $drafts = $this->session->getData(self::KEY);
+
+        return is_array($drafts) ? $drafts : [];
+    }
+
+    /**
+     * Which form a draft is for
+     *
+     * @param string $orderId
+     * @param string $source
+     * @return string
+     */
+    private function key(string $orderId, string $source): string
+    {
+        return $orderId . ' ' . $source;
     }
 }

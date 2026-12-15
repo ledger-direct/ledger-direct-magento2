@@ -182,6 +182,8 @@ class RefundPagesTest extends TestCase
         $html = $this->render('form');
 
         $this->assertSame(array_fill_keys(RefundForm::FIELDS, ''), $this->block->view()['values']);
+        // The other payment's form, open in another tab, keeps what was typed into it.
+        $this->assertSame(self::TYPED, $this->draft->take('42', str_repeat('B', 64)));
         $this->assertStringNotContainsString('checked', $html);
         $this->assertStringContainsString('name="purpose" value="order_refund">', $html);
         $this->assertStringContainsString('name="fiat_amount"', $html);
