@@ -7,6 +7,8 @@
 - REST routes under `/V1/ledger-direct/` for admin users with an admin token; integration tokens are refused. Text
   with a character outside the Basic Multilingual Plane (an emoji) is refused (`invalid_request`), and an admin user
   whose name has one cannot create a refund (`user_name_unsupported`)
+- Order view: a tab "LedgerDirect" lists the received payments and their refunds, read only, for users who may view
+  orders; "Refresh" reads the receiving account from the ledger and looks for the payments of open refunds
 - Try shop (`dev/try`): its wallet tool installs again while every Guzzle release outside the week-long cooldown
   has a security advisory; advisories no longer stop the image build, `composer audit` lists them
 

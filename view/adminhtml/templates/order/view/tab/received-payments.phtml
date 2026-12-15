@@ -1,0 +1,257 @@
+<?php
+/**
+ * The tab "LedgerDirect" of the order view: received payments and their refunds, read only.
+ *
+ * Without JavaScript of its own; every value from the record is escaped. The data-ld-* attributes
+ * name what a script may later enrich (the payment request in data-ld-payment-uri with its code in
+ * data-ld-qr, as on the payment page); the page needs none of them.
+ *
+ * @var \Hardcastle\LedgerDirect\Block\Adminhtml\Order\View\Tab\ReceivedPayments $block
+ * @var \Magento\Framework\Escaper $escaper
+ */
+$view = $block->view();
+$problem = $view['problem'];
+$codeQr = static function (string $label, string $dataUri) use ($escaper): string {
+    return '<details class="ledger-direct-field-qr"><summary>' . $escaper->escapeHtml(__('Show as QR code'))
+        . '</summary><img src="' . $escaper->escapeHtmlAttr($dataUri) . '" alt="'
+        . $escaper->escapeHtmlAttr($label) . '" width="140" height="140"></details>';
+};
+$explorerLink = static function (string $hash, ?string $url) use ($escaper): string {
+    $code = '<code>' . $escaper->escapeHtml($hash) . '</code>';
+
+    return $url === null ? $code : '<a href="' . $escaper->escapeUrl($url)
+        . '" target="_blank" rel="noopener noreferrer">' . $code . '</a>';
+};
+?>
+<section class="admin__page-section ledger-direct-received-payments" data-ld-received-payments
+<?php if ($problem === null): ?>
+    data-ld-chain="<?= $escaper->escapeHtmlAttr($view['chain']) ?>"
+    data-ld-network="<?= $escaper->escapeHtmlAttr($view['network']) ?>"
+    data-ld-explorer-base="<?= $escaper->escapeUrl($view['explorerBase']) ?>"
+<?php endif; ?>>
+    <div class="admin__page-section-title">
+        <span class="title"><?= $escaper->escapeHtml(__('Received payments')) ?></span>
+<?php if ($problem === null): ?>
+        <form class="actions" method="post" action="<?= $escaper->escapeUrl($block->refreshUrl()) ?>" data-ld-refresh>
+            <input type="hidden" name="form_key" value="<?= $escaper->escapeHtmlAttr($block->formKey()) ?>">
+            <button type="submit" class="action-secondary"><span><?= $escaper->escapeHtml(__('Refresh')) ?></span></button>
+        </form>
+<?php endif; ?>
+    </div>
+    <div class="admin__page-section-content">
+<?php if ($problem === 'no_record'): ?>
+        <p><?= $escaper->escapeHtml(__('This order has no LedgerDirect payment record yet.')) ?></p>
+<?php elseif ($problem === 'unreadable_record'): ?>
+        <div class="message message-warning"><?= $escaper->escapeHtml(__('The payment record of this order cannot be read.')) ?></div>
+<?php elseif ($problem === 'no_refunds'): ?>
+        <p><?= $escaper->escapeHtml(__('Payments on %1 cannot be paid back here.', $view['chain'])) ?></p>
+<?php elseif ($problem !== null): ?>
+        <div class="message message-error"><?= $escaper->escapeHtml(__('The received payments could not be loaded.')) ?></div>
+<?php else: ?>
+    <?php if ($view['refundsUnreadable']): ?>
+        <div class="message message-warning" data-ld-refunds-unreadable>
+            <?= $escaper->escapeHtml(__('The refunds of this order could not be read. Nothing can be paid back until that is looked into.')) ?>
+        </div>
+    <?php endif; ?>
+    <?php if ($view['payments'] === []): ?>
+        <p><?= $escaper->escapeHtml(__('No payment recorded for this order yet. A new payment shows here after the next sync with the ledger.')) ?></p>
+    <?php endif; ?>
+    <?php foreach ($view['payments'] as $payment): ?>
+        <div class="admin__page-section-item ledger-direct-payment" data-ld-payment="<?= $escaper->escapeHtmlAttr($payment['hash']) ?>">
+            <table class="admin__table-secondary">
+                <tbody>
+                <tr>
+                    <th><?= $escaper->escapeHtml(__('Received on')) ?></th>
+                    <td><?= $escaper->escapeHtml((string) $payment['receivedOn']) ?></td>
+                </tr>
+                <tr>
+                    <th><?= $escaper->escapeHtml(__('Sender')) ?></th>
+                    <td><code><?= $escaper->escapeHtml($payment['sender']) ?></code></td>
+                </tr>
+                <tr>
+                    <th><?= $escaper->escapeHtml(__('Amount')) ?></th>
+                    <td>
+                        <?= $escaper->escapeHtml($payment['amount'] . ' ' . $payment['asset']) ?>
+                        <?php if (!$payment['quotedAsset']): ?>
+                            <br><strong><?= $escaper->escapeHtml(__('Not the requested asset, not credited')) ?></strong>
+                            <?php if ($payment['issuer'] !== null): ?>
+                                <br><?= $escaper->escapeHtml(__('Issuer')) ?>: <code><?= $escaper->escapeHtml($payment['issuer']) ?></code>
+                            <?php endif; ?>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <tr>
+                    <th><?= $escaper->escapeHtml(__('Transaction')) ?></th>
+                    <td><?= /* @noEscape */ $explorerLink($payment['hash'], $payment['explorerUrl']) ?></td>
+                </tr>
+                <?php if ($payment['refunds'] !== null): ?>
+                    <?php $refunds = $payment['refunds']; ?>
+                <tr>
+                    <th><?= $escaper->escapeHtml(__('Paid back')) ?></th>
+                    <td><?= $escaper->escapeHtml($refunds['refunded'] . ' ' . $payment['asset']) ?></td>
+                </tr>
+                <tr>
+                    <th><?= $escaper->escapeHtml(__('Asked for')) ?></th>
+                    <td><?= $escaper->escapeHtml($refunds['pending'] . ' ' . $payment['asset']) ?></td>
+                </tr>
+                <tr>
+                    <th><?= $escaper->escapeHtml(__('Can still go back')) ?></th>
+                    <td>
+                        <?= $escaper->escapeHtml($refunds['refundable'] . ' ' . $payment['asset']) ?>
+                        <br>
+                        <?php if ($refunds['limits'] === []): ?>
+                            <?= $escaper->escapeHtml(__('Nothing can be paid back from this payment now.')) ?>
+                        <?php else: ?>
+                            <?= $escaper->escapeHtml(__('The most a new refund may ask for:')) ?>
+                            <?php foreach ($refunds['limits'] as $limit): ?>
+                                <br><span data-ld-limit><?= $escaper->escapeHtml(__('%1: up to %2', $limit['purpose'], $limit['most'] . ' ' . $payment['asset'])) ?></span>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endif; ?>
+                </tbody>
+            </table>
+        <?php foreach ($payment['refunds']['tiles'] ?? [] as $tile): ?>
+            <article class="admin__page-section-item ledger-direct-refund"
+                     data-ld-refund="<?= $escaper->escapeHtmlAttr($tile['id']) ?>"
+                     data-ld-refund-status="<?= $escaper->escapeHtmlAttr($tile['status']) ?>"
+                     data-ld-refund-version="<?= (int) $tile['version'] ?>">
+                <div class="admin__page-section-item-title">
+                    <span class="title">
+                        <?= $escaper->escapeHtml($tile['purposeLabel'] . ': ' . $tile['amount'] . ' ' . $tile['asset']) ?>
+                        <?php if ($tile['fiat'] !== null): ?>(<?= $escaper->escapeHtml($tile['fiat']) ?>)<?php endif; ?>
+                    </span>
+                    <span class="actions" data-ld-refund-status-label><?= $escaper->escapeHtml($tile['statusLabel']) ?></span>
+                </div>
+                <p>
+                    <?= $escaper->escapeHtml(__('Created by %1 on %2', $tile['createdBy'], (string) $tile['createdOn'])) ?>
+                    <?php if ($tile['reason'] !== null && $tile['reason'] !== ''): ?>
+                        <br><?= $escaper->escapeHtml(__('Reason: %1', $tile['reason'])) ?>
+                    <?php endif; ?>
+                </p>
+                <?php if ($tile['entered'] || $tile['withoutTagConfirmed']): ?>
+                <div class="message message-warning">
+                    <?php if ($tile['entered']): ?>
+                        <p data-ld-refund-entered><?= $escaper->escapeHtml(__('Destination entered by hand by %1 on %2:', $tile['createdBy'], (string) $tile['createdOn'])) ?></p>
+                        <p>
+                            <code><?= $escaper->escapeHtml($tile['destination']) ?></code>
+                            &middot; <?= $escaper->escapeHtml(__('Destination tag')) ?>:
+                            <?php if ($tile['tag'] !== null): ?>
+                                <code><?= $escaper->escapeHtml($tile['tag']) ?></code>
+                            <?php else: ?>
+                                <strong><?= $escaper->escapeHtml(__('none')) ?></strong>
+                            <?php endif; ?>
+                        </p>
+                    <?php endif; ?>
+                    <?php if ($tile['otherThanSender']): ?>
+                        <p data-ld-refund-not-sender><?= $escaper->escapeHtml(__('This is not the account the payment came from.')) ?></p>
+                    <?php endif; ?>
+                    <?php if ($tile['withoutTagConfirmed']): ?>
+                        <p data-ld-refund-vouched><?= $escaper->escapeHtml(__('Without a destination tag: %1 confirmed on %2 that the customer named it as their own wallet.', $tile['createdBy'], (string) $tile['createdOn'])) ?></p>
+                    <?php endif; ?>
+                </div>
+                <?php endif; ?>
+                <?php if ($tile['request'] !== null): ?>
+                <p><?= $escaper->escapeHtml(__('Scan the code with the wallet of the paying account, or open the payment link there, and sign the payment. The shop sends nothing itself.')) ?></p>
+                <div class="ledger-direct-refund-request" data-ld-payment-uri="<?= $escaper->escapeHtmlAttr($tile['request']['uri']) ?>">
+                    <div data-ld-qr data-ld-qr-label="<?= $escaper->escapeHtmlAttr(__('Payment request of the refund')) ?>"><img src="<?= $escaper->escapeHtmlAttr($tile['request']['qr']) ?>" alt="<?= $escaper->escapeHtmlAttr(__('Payment request of the refund')) ?>" width="200" height="200"></div>
+                </div>
+                <?php endif; ?>
+                <table class="admin__table-secondary">
+                    <tbody>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Pay from')) ?></th>
+                        <td><code><?= $escaper->escapeHtml($tile['payingAccount']) ?></code></td>
+                    </tr>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Destination')) ?></th>
+                        <td>
+                            <code data-ld-field="destination"><?= $escaper->escapeHtml($tile['destination']) ?></code>
+                            <?php if ($tile['request'] !== null): ?>
+                                <?= /* @noEscape */ $codeQr((string) __('Destination'), $tile['request']['destinationQr']) ?>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Destination tag')) ?></th>
+                        <td>
+                            <?php if ($tile['tag'] === null): ?>
+                                <?= $escaper->escapeHtml(__('none')) ?>
+                            <?php else: ?>
+                                <code data-ld-field="tag"><?= $escaper->escapeHtml($tile['tag']) ?></code>
+                                <?php if ($tile['request'] !== null): ?>
+                                    <?= /* @noEscape */ $codeQr((string) __('Destination tag'), $tile['request']['tagQr']) ?>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Amount')) ?></th>
+                        <td><code data-ld-field="amount"><?= $escaper->escapeHtml($tile['amount']) ?></code> <?= $escaper->escapeHtml($tile['asset']) ?></td>
+                    </tr>
+                    <?php if ($tile['issuer'] !== null): ?>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Issuer')) ?></th>
+                        <td><code data-ld-field="issuer"><?= $escaper->escapeHtml($tile['issuer']) ?></code></td>
+                    </tr>
+                    <?php endif; ?>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Network')) ?></th>
+                        <td><?= $escaper->escapeHtml($tile['network']) ?></td>
+                    </tr>
+                    <?php if ($tile['request'] !== null): ?>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Payment link')) ?></th>
+                        <td><code data-ld-field="link"><?= $escaper->escapeHtml($tile['request']['uri']) ?></code></td>
+                    </tr>
+                    <?php endif; ?>
+                    <?php if ($tile['execution'] !== null): ?>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Transaction')) ?></th>
+                        <td><?= /* @noEscape */ $explorerLink($tile['execution']['hash'], $tile['execution']['explorerUrl']) ?></td>
+                    </tr>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Delivered')) ?></th>
+                        <td><?= $escaper->escapeHtml($tile['execution']['delivered'] . ' ' . $tile['asset']) ?></td>
+                    </tr>
+                    <tr>
+                        <th><?= $escaper->escapeHtml(__('Paid on')) ?></th>
+                        <td><?= $escaper->escapeHtml((string) $tile['execution']['paidOn']) ?></td>
+                    </tr>
+                    <?php endif; ?>
+                    </tbody>
+                </table>
+                <?php if ($tile['execution'] !== null && $tile['execution']['deviations'] !== ''): ?>
+                <div class="message message-warning"><?= $escaper->escapeHtml(__('Differs from the request: %1', $tile['execution']['deviations'])) ?></div>
+                <?php endif; ?>
+                <?php if ($tile['bookedOn'] !== null): ?>
+                <p data-ld-refund-booked>
+                    <?php if ($tile['bookingNote'] !== null): ?>
+                        <?= $escaper->escapeHtml(__('Recorded on the order on %1: %2', $tile['bookedOn'], $tile['bookingNote'])) ?>
+                    <?php else: ?>
+                        <?= $escaper->escapeHtml(__('Recorded on the order on %1.', $tile['bookedOn'])) ?>
+                    <?php endif; ?>
+                </p>
+                <?php elseif ($tile['execution'] !== null): ?>
+                <p><?= $escaper->escapeHtml(__('Paid back, not yet recorded on the order.')) ?></p>
+                <?php endif; ?>
+                <?php foreach ($tile['findings'] as $finding): ?>
+                <div class="message message-warning" data-ld-refund-finding>
+                    <?= $escaper->escapeHtml(__('A transaction of the paying account concerns this refund and did not execute it (%1):', $finding['what'])) ?>
+                    <?= /* @noEscape */ $explorerLink($finding['hash'], $finding['explorerUrl']) ?>
+                </div>
+                <?php endforeach; ?>
+                <?php foreach ($tile['paymentsAfter'] as $finding): ?>
+                <div class="message message-notice" data-ld-refund-finding>
+                    <?= $escaper->escapeHtml(__('The customer paid on this order after the refund, from %1:', $finding['account'])) ?>
+                    <?= /* @noEscape */ $explorerLink($finding['hash'], $finding['explorerUrl']) ?>
+                </div>
+                <?php endforeach; ?>
+            </article>
+        <?php endforeach; ?>
+        </div>
+    <?php endforeach; ?>
+<?php endif; ?>
+    </div>
+</section>
