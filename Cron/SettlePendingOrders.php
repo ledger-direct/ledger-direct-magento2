@@ -7,6 +7,7 @@ use Hardcastle\LedgerDirect\Helper\SystemConfig;
 use Hardcastle\LedgerDirect\Model\PaymentMethods;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\OrderSettlementService;
+use Hardcastle\LedgerDirect\Service\RefundFacade;
 use Magento\Sales\Model\Order;
 use Magento\Sales\Model\ResourceModel\Order\CollectionFactory;
 use Psr\Log\LoggerInterface;
@@ -25,6 +26,16 @@ use Throwable;
  * Which further accounts to sync is read from the open orders themselves, not only from the
  * configuration: a shop with a test phase has orders on both networks, and an order quoted
  * against an earlier receiving address still has to settle after the merchant changed it.
+ *
+ * Refunds come first (plan §11, LD-0054, LD-0096), each phase on its own, so a refund that cannot
+ * be looked after keeps no order from settling:
+ *
+ * 1. the core looks after every followed-up paying account; executions are booked;
+ * 2. the orders whose refund of their money is followed up are named, in any state;
+ * 3. the open orders are loaded, after the bookings, so no order read before one is saved;
+ * 4. the receiving accounts are synced: configured, of open orders and of followed-up orders;
+ * 5. the core looks for payments after a refund, in what the sync stored;
+ * 6. open orders are matched and settled; a refund holds an order (OrderSettlementService).
  */
 class SettlePendingOrders
 {
@@ -59,12 +70,18 @@ class SettlePendingOrders
     private PaymentMethods $paymentMethods;
 
     /**
+     * @var RefundFacade
+     */
+    private RefundFacade $refunds;
+
+    /**
      * @param CollectionFactory $orderCollectionFactory
      * @param OrderPaymentService $orderPaymentService
      * @param OrderSettlementService $settlementService
      * @param LoggerInterface $logger
      * @param SystemConfig $systemConfig
      * @param PaymentMethods $paymentMethods
+     * @param RefundFacade $refunds
      */
     public function __construct(
         CollectionFactory $orderCollectionFactory,
@@ -72,7 +89,8 @@ class SettlePendingOrders
         OrderSettlementService $settlementService,
         LoggerInterface $logger,
         SystemConfig $systemConfig,
-        PaymentMethods $paymentMethods
+        PaymentMethods $paymentMethods,
+        RefundFacade $refunds
     ) {
         $this->orderCollectionFactory = $orderCollectionFactory;
         $this->orderPaymentService = $orderPaymentService;
@@ -80,6 +98,7 @@ class SettlePendingOrders
         $this->logger = $logger;
         $this->systemConfig = $systemConfig;
         $this->paymentMethods = $paymentMethods;
+        $this->refunds = $refunds;
     }
 
     /**
@@ -89,6 +108,15 @@ class SettlePendingOrders
      */
     public function execute(): void
     {
+        $refunds = $this->lookAfterRefunds();
+
+        try {
+            $followedUp = $this->refunds->followedUpOrders();
+        } catch (Throwable $exception) {
+            $followedUp = [];
+            $this->phaseFailed($refunds, 'orders with a followed-up refund', $exception);
+        }
+
         $orders = $this->orderCollectionFactory->create();
         // The payment-incomplete status lives under the same state, so those orders are included.
         $orders->join(['payment' => 'sales_order_payment'], 'main_table.entity_id = payment.parent_id', [])
@@ -129,8 +157,33 @@ class SettlePendingOrders
             $matchable[] = $order;
         }
 
+        // Closed and canceled orders too: a payment after the refund arrives on any of them.
+        foreach ($followedUp as $intent) {
+            $accounts[$intent->chain . '|' . $intent->network . '|' . $intent->destinationAccount] = [
+                $intent->chain,
+                $intent->destinationAccount,
+                $intent->network,
+            ];
+        }
+
         foreach ($accounts as [$chain, $account, $network]) {
-            $this->orderPaymentService->syncLedger($chain, $account, $network, false);
+            try {
+                $this->orderPaymentService->syncLedger($chain, $account, $network, false);
+            } catch (Throwable $exception) {
+                // One account must not stop the others or the settlement: its orders match what is stored.
+                $this->logger->error('LedgerDirect: ledger sync failed, matching against stored transactions', [
+                    'chain' => $chain,
+                    'destination_account' => $account,
+                    'network' => $network,
+                    'exception' => $exception->getMessage(),
+                ]);
+            }
+        }
+
+        try {
+            $refunds['payments_after_refund'] = $this->refunds->lookForPaymentsAfter($followedUp);
+        } catch (Throwable $exception) {
+            $this->phaseFailed($refunds, 'payments after a refund', $exception);
         }
 
         $settled = 0;
@@ -155,6 +208,43 @@ class SettlePendingOrders
             'accounts_synced' => count($accounts),
             'checked' => count($matchable),
             'settled' => $settled,
+            'refunds' => $refunds,
+        ]);
+    }
+
+    /**
+     * Phase 1: what the core found on the followed-up paying accounts, and what was booked
+     *
+     * @return array<string, int> the summary the log line carries, payments_after_refund still 0
+     */
+    private function lookAfterRefunds(): array
+    {
+        $refunds = ['accounts' => 0, 'incomplete' => 0, 'executed' => 0, 'findings' => 0, 'unreachable' => 0,
+            'booked' => 0, 'failed' => 0];
+
+        try {
+            $refunds = $this->refunds->lookAfterWatched() + $refunds;
+        } catch (Throwable $exception) {
+            $this->phaseFailed($refunds, 'refunds', $exception);
+        }
+
+        return $refunds + ['payments_after_refund' => 0];
+    }
+
+    /**
+     * A refund phase that failed as a whole: logged and counted, and the run goes on
+     *
+     * @param array $refunds the summary of the run's refunds
+     * @param string $phase
+     * @param Throwable $exception
+     * @return void
+     */
+    private function phaseFailed(array &$refunds, string $phase, Throwable $exception): void
+    {
+        ++$refunds['failed'];
+        $this->logger->error('LedgerDirect: a refund phase of the scheduled run failed, the others go on', [
+            'phase' => $phase,
+            'exception' => $exception->getMessage(),
         ]);
     }
 

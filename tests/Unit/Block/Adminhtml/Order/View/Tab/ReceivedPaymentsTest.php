@@ -24,6 +24,7 @@ use Hardcastle\LedgerDirect\Model\PaymentMethods;
 use Hardcastle\LedgerDirect\Model\QrCode;
 use Hardcastle\LedgerDirect\Model\RefundServices;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
+use Hardcastle\LedgerDirect\Service\RefundBooking;
 use Hardcastle\LedgerDirect\Service\RefundFacade;
 use Hardcastle\LedgerDirect\Service\RefundNotifier;
 use Hardcastle\LedgerDirect\Tests\Mock\Http\StubHttpClient;
@@ -37,6 +38,7 @@ use Magento\Framework\App\RequestInterface;
 use Magento\Framework\AuthorizationInterface;
 use Magento\Framework\Data\Form\FormKey;
 use Magento\Framework\Escaper;
+use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Framework\Stdlib\DateTime\TimezoneInterface;
 use Magento\Framework\Translate\InlineInterface;
 use Magento\Framework\View\Element\Template\Context;
@@ -400,7 +402,10 @@ class ReceivedPaymentsTest extends TestCase
             $throttles
         );
 
-        return new RefundFacade($services, $orderPayments, $this->createStub(RefundNotifier::class), new Explorer(), $logger);
+        return new RefundFacade($services, $orderPayments, $this->createStub(RefundNotifier::class), new Explorer(), $logger,
+            $this->createStub(RefundBooking::class),
+            $this->createStub(LockManagerInterface::class)
+        );
     }
 
     /**

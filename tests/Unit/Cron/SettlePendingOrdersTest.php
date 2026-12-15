@@ -9,6 +9,7 @@ use Hardcastle\LedgerDirect\Helper\SystemConfig;
 use Hardcastle\LedgerDirect\Model\Settlement\SettlementResult;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\OrderSettlementService;
+use Hardcastle\LedgerDirect\Service\RefundFacade;
 use InvalidArgumentException;
 use Magento\Sales\Model\Order;
 use Magento\Sales\Model\ResourceModel\Order\Collection;
@@ -43,6 +44,12 @@ class SettlePendingOrdersTest extends TestCase
     /** @var array<int, PaymentIntent|null|\Throwable> keyed by spl_object_id of the order */
     private array $intents = [];
 
+    /** @var RefundFacade|MockObject */
+    private $refunds;
+
+    /** @var string[] what the run did, in order */
+    private array $calls = [];
+
     protected function setUp(): void
     {
         $this->orderPaymentService = $this->createMock(OrderPaymentService::class);
@@ -54,7 +61,12 @@ class SettlePendingOrdersTest extends TestCase
         $collection->method('addFieldToFilter')->willReturnSelf();
         $collection->method('getIterator')->willReturnCallback(fn () => new \ArrayIterator($this->pendingOrders));
         $collectionFactory = $this->createMock(CollectionFactory::class);
-        $collectionFactory->method('create')->willReturn($collection);
+        $collectionFactory->method('create')->willReturnCallback(function () use ($collection) {
+            $this->calls[] = 'load open orders';
+
+            return $collection;
+        });
+        $this->refunds = $this->createMock(RefundFacade::class);
 
         $this->orderPaymentService->method('readPaymentIntent')->willReturnCallback(function (Order $order) {
             $intent = $this->intents[spl_object_id($order)] ?? null;
@@ -76,8 +88,98 @@ class SettlePendingOrdersTest extends TestCase
             $this->settlementService,
             $this->logger,
             $this->systemConfig,
-            new PaymentMethods()
+            new PaymentMethods(),
+            $this->refunds
         );
+    }
+
+    /**
+     * Plan §11: refunds first, the open orders loaded after the bookings, the payments after a
+     * refund looked for in what the sync stored, the orders settled last
+     */
+    public function testRefundsComeFirstAndPaymentsAfterARefundAreLookedForAfterTheSync(): void
+    {
+        $order = $this->givenPendingOrder($this->intent());
+        $record = fn (string $call) => function () use ($call) {
+            $this->calls[] = $call;
+
+            return match ($call) {
+                'look after refunds' => [],
+                'followed-up orders' => [42 => $this->intent('rRefunded')],
+                'payments after refund' => 1,
+                default => null,
+            };
+        };
+        $this->refunds->method('lookAfterWatched')->willReturnCallback($record('look after refunds'));
+        $this->refunds->method('followedUpOrders')->willReturnCallback($record('followed-up orders'));
+        $this->refunds->expects($this->once())->method('lookForPaymentsAfter')->with([42 => $this->intent('rRefunded')])
+            ->willReturnCallback($record('payments after refund'));
+        $this->orderPaymentService->method('syncLedger')->willReturnCallback($record('sync'));
+        $this->orderPaymentService->method('matchOrder')->with($order)->willReturnCallback($record('match'));
+
+        $this->cron->execute();
+
+        $this->assertSame(
+            ['look after refunds', 'followed-up orders', 'load open orders', 'sync', 'sync', 'payments after refund', 'match'],
+            $this->calls
+        );
+    }
+
+    /**
+     * A refund that cannot be looked after keeps no order from settling
+     */
+    public function testAFailingRefundPhaseLetsTheOthersRun(): void
+    {
+        $this->givenPendingOrder($this->intent());
+        $this->refunds->method('lookAfterWatched')->willThrowException(new \RuntimeException('node down'));
+        $this->refunds->method('followedUpOrders')->willThrowException(new \RuntimeException('table gone'));
+        $this->refunds->method('lookForPaymentsAfter')->willThrowException(new \RuntimeException('table gone'));
+        $this->orderPaymentService->method('matchOrder')->willReturn($this->intent());
+        $this->settlementService->expects($this->once())->method('settle')
+            ->willReturn(new SettlementResult(SettlementResult::SETTLED, '1', '1'));
+        $this->logger->expects($this->exactly(3))->method('error');
+        $context = [];
+        $this->logger->method('info')->willReturnCallback(function (string $message, array $c) use (&$context): void {
+            $context = $c;
+        });
+
+        $this->cron->execute();
+
+        $this->assertSame(1, $context['settled']);
+        $this->assertSame(3, $context['refunds']['failed']);
+    }
+
+    /**
+     * A payment after the refund arrives on a closed or canceled order as well: the receiving
+     * account of every followed-up order is synced, whatever the order's state
+     */
+    public function testTheAccountsOfFollowedUpOrdersAreSyncedWhateverTheirState(): void
+    {
+        $this->refunds->method('followedUpOrders')->willReturn([42 => $this->intent('rClosedOrder', 'mainnet')]);
+        $this->orderPaymentService->expects($this->once())->method('syncLedger')
+            ->with('XRPL', 'rClosedOrder', 'mainnet', false);
+
+        $this->cron->execute();
+    }
+
+    /**
+     * The harness reads this line (safetyNet()): the name and the old keys stay, refunds is added
+     * with the counts Shopware's task logs
+     */
+    public function testTheLogLineKeepsItsNameAndKeysAndCarriesTheRefunds(): void
+    {
+        $summary = ['accounts' => 2, 'incomplete' => 0, 'executed' => 1, 'findings' => 0, 'unreachable' => 3,
+            'booked' => 1, 'failed' => 0];
+        $this->refunds->method('lookAfterWatched')->willReturn($summary);
+        $this->refunds->method('lookForPaymentsAfter')->willReturn(0);
+        $this->logger->expects($this->once())->method('info')->with('LedgerDirect: scheduled settlement run', [
+            'accounts_synced' => 0,
+            'checked' => 0,
+            'settled' => 0,
+            'refunds' => $summary + ['payments_after_refund' => 0],
+        ]);
+
+        $this->cron->execute();
     }
 
     /**
@@ -164,7 +266,8 @@ class SettlePendingOrdersTest extends TestCase
         $this->settlementService->expects($this->once())->method('settle')->with($paid, $fulfilled)
             ->willReturn(new SettlementResult(SettlementResult::SETTLED, '1', '1'));
         $this->logger->expects($this->once())->method('info')
-            ->with($this->anything(), ['accounts_synced' => 1, 'checked' => 2, 'settled' => 1]);
+            ->with($this->anything(), $this->callback(static fn (array $context): bool => array_slice($context, 0, 3)
+                === ['accounts_synced' => 1, 'checked' => 2, 'settled' => 1]));
 
         $this->cron->execute();
     }
@@ -207,6 +310,42 @@ class SettlePendingOrdersTest extends TestCase
         $this->cron->execute();
 
         $this->assertNotNull($fine);
+    }
+
+    public function testAnAccountWhoseSyncBreaksLetsTheOthersAndTheSettlementRun(): void
+    {
+        $this->givenPendingOrder($this->intent('rBroken', 'testnet'));
+        $fine = $this->givenPendingOrder($this->intent('rMerchant', 'testnet'));
+
+        $synced = [];
+        $this->orderPaymentService->method('syncLedger')
+            ->willReturnCallback(function (string $chain, string $account) use (&$synced): void {
+                if ($account === 'rBroken') {
+                    throw new \TypeError('not an Exception');
+                }
+                $synced[] = $account;
+            });
+        $matched = [];
+        $this->orderPaymentService->method('matchOrder')->willReturnCallback(function (Order $order) use (&$matched) {
+            $matched[] = $order;
+
+            return null;
+        });
+        $this->logger->expects($this->once())->method('error')
+            ->with('LedgerDirect: ledger sync failed, matching against stored transactions', $this->callback(
+                static fn (array $context): bool => $context['destination_account'] === 'rBroken'
+            ));
+        $logged = [];
+        $this->logger->method('info')->willReturnCallback(function (string $message) use (&$logged): void {
+            $logged[] = $message;
+        });
+
+        $this->cron->execute();
+
+        $this->assertSame(['rMerchant'], $synced);
+        $this->assertCount(2, $matched, 'both orders match against what is stored');
+        $this->assertContains($fine, $matched);
+        $this->assertContains('LedgerDirect: scheduled settlement run', $logged);
     }
 
     /**

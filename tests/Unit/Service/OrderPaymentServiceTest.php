@@ -25,6 +25,8 @@ use Hardcastle\LedgerDirect\Tests\Mock\Http\StubHttpClient;
 use InvalidArgumentException;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Helper\Context;
+use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\DB\Adapter\AdapterInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\Data\OrderPaymentInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
@@ -66,6 +68,12 @@ class OrderPaymentServiceTest extends TestCase
     /** @var array<int, array<string, mixed>> every additional_data payload written, decoded */
     private array $writtenAdditionalData = [];
 
+    /** @var ResourceConnection|MockObject */
+    private $resource;
+
+    /** @var array<int, array{0: string, 1: array<string, mixed>, 2: array<string, mixed>}> every UPDATE */
+    private array $updates = [];
+
     protected function setUp(): void
     {
         $this->transactionRepository = $this->createMock(XrplTransactionRepositoryInterface::class);
@@ -73,6 +81,62 @@ class OrderPaymentServiceTest extends TestCase
         $this->orderRepository = $this->createMock(OrderRepositoryInterface::class);
         $this->logger = $this->createMock(LoggerInterface::class);
         $this->writtenAdditionalData = [];
+        $this->updates = [];
+        $connection = $this->createStub(AdapterInterface::class);
+        $connection->method('update')->willReturnCallback(function (string $table, array $data, array $where): int {
+            $this->updates[] = [$table, $data, $where];
+
+            return 1;
+        });
+        $this->resource = $this->createStub(ResourceConnection::class);
+        $this->resource->method('getConnection')->willReturn($connection);
+        $this->resource->method('getTableName')->willReturnArgument(0);
+    }
+
+    /**
+     * Plan §9, Shopware S3: a stored payment gets its intent written to additional_data alone, so
+     * the copy of the order's refunds, and anything else loaded with the order, stays as it is
+     */
+    public function testAStoredPaymentGetsItsIntentWrittenToThatColumnAlone(): void
+    {
+        $this->transactionRepository->method('nextDestinationTagSequence')->willReturn(0);
+        $this->orderRepository->expects($this->never())->method('save');
+
+        $this->createService()->prepareOrderPayment($this->givenOrder('xrp_payment', paymentId: 7));
+
+        $this->assertCount(1, $this->updates);
+        [$table, $data, $where] = $this->updates[0];
+        $this->assertSame('sales_order_payment', $table);
+        $this->assertSame(['additional_data'], array_keys($data));
+        $this->assertSame(['entity_id = ?' => 7], $where);
+        $this->assertSame(
+            $this->writtenAdditionalData[0],
+            json_decode($data['additional_data'], true),
+            'the object carries what the table has, for the rest of the request'
+        );
+    }
+
+    public function testTheRefundCopyIsWrittenToItsColumnAlone(): void
+    {
+        $payment = $this->createStub(OrderPaymentInterface::class);
+        $payment->method('getEntityId')->willReturn(7);
+        $copy = ['0a' => ['hash' => 'H', 'amount' => '1.5', 'currency' => 'XRP', 'issuer' => null,
+            'purpose' => 'order_refund', 'executed_at' => '2027-01-15T08:00:00+00:00']];
+
+        $this->createService()->writeRefundCopy($payment, $copy);
+
+        $this->assertSame([[
+            'sales_order_payment',
+            [OrderPaymentService::REFUND_COPY_COLUMN => json_encode($copy, JSON_UNESCAPED_SLASHES)],
+            ['entity_id = ?' => 7],
+        ]], $this->updates);
+    }
+
+    public function testARefundCopyForAPaymentNotStoredIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        $this->createService()->writeRefundCopy($this->createStub(OrderPaymentInterface::class), []);
     }
 
     public function testPrepareStoresASchemaV1QuoteOnTheOrderPayment(): void
@@ -663,7 +727,8 @@ class OrderPaymentServiceTest extends TestCase
             $chains,
             new SettlementPolicy(),
             $this->logger,
-            new PaymentMethods()
+            new PaymentMethods(),
+            $this->resource
         );
     }
 
@@ -712,8 +777,12 @@ class OrderPaymentServiceTest extends TestCase
     /**
      * @param array<string, mixed>|null $rawXrplData written verbatim under the storage key, bypassing PaymentIntent
      */
-    private function givenOrder(string $paymentMethod, ?PaymentIntent $storedIntent = null, ?array $rawXrplData = null): OrderInterface
-    {
+    private function givenOrder(
+        string $paymentMethod,
+        ?PaymentIntent $storedIntent = null,
+        ?array $rawXrplData = null,
+        ?int $paymentId = null
+    ): OrderInterface {
         $additionalData = [];
         if ($storedIntent !== null) {
             $additionalData[OrderPaymentService::ADDITIONAL_DATA_KEY] = $storedIntent->toArray();
@@ -725,6 +794,7 @@ class OrderPaymentServiceTest extends TestCase
         /** @var OrderPaymentInterface|MockObject $payment */
         $payment = $this->createMock(OrderPaymentInterface::class);
         $payment->method('getMethod')->willReturn($paymentMethod);
+        $payment->method('getEntityId')->willReturn($paymentId);
         $payment->method('getAdditionalData')->willReturn($additionalData === [] ? '' : json_encode($additionalData));
         $payment->method('setAdditionalData')->willReturnCallback(function (string $json) use ($payment) {
             $this->writtenAdditionalData[] = json_decode($json, true);

@@ -11,6 +11,8 @@
   orders; "Refresh" reads the receiving account from the ledger and looks for the payments of open refunds
 - Try shop (`dev/try`): its wallet tool installs again while every Guzzle release outside the week-long cooldown
   has a security advisory; advisories no longer stop the image build, `composer audit` lists them
+- Adds the column `sales_order_payment.ledger_direct_refunds`. The payment status endpoint can answer the state
+  `refund`, and the cron's log line `scheduled settlement run` has a key `refunds`
 
 ## 1.5.0
 

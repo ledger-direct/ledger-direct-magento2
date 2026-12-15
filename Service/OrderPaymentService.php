@@ -8,6 +8,7 @@ use Hardcastle\LedgerDirect\Core\Payment\SettlementPolicy;
 use Hardcastle\LedgerDirect\Model\ChainServices;
 use Hardcastle\LedgerDirect\Model\PaymentMethods;
 use InvalidArgumentException;
+use Magento\Framework\App\ResourceConnection;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\Data\OrderPaymentInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
@@ -42,6 +43,12 @@ class OrderPaymentService
     public const SYNC_FAILED = 'failed';
 
     /**
+     * The column of sales_order_payment that holds the copy of the order's executed refunds
+     * (LD-0053, LD-0094 OP1); added by Setup\Patch\Schema\AddRefundCopyColumn
+     */
+    public const REFUND_COPY_COLUMN = 'ledger_direct_refunds';
+
+    /**
      * @var OrderRepositoryInterface
      */
     private OrderRepositoryInterface $orderRepository;
@@ -72,12 +79,18 @@ class OrderPaymentService
     private LoggerInterface $logger;
 
     /**
+     * @var ResourceConnection
+     */
+    private ResourceConnection $resource;
+
+    /**
      * @param OrderRepositoryInterface $orderRepository
      * @param OrderFactory $orderFactory
      * @param ChainServices $chains
      * @param SettlementPolicy $settlementPolicy
      * @param LoggerInterface $logger
      * @param PaymentMethods $paymentMethods
+     * @param ResourceConnection $resource
      */
     public function __construct(
         OrderRepositoryInterface $orderRepository,
@@ -85,7 +98,8 @@ class OrderPaymentService
         ChainServices $chains,
         SettlementPolicy $settlementPolicy,
         LoggerInterface $logger,
-        PaymentMethods $paymentMethods
+        PaymentMethods $paymentMethods,
+        ResourceConnection $resource
     ) {
         $this->orderRepository = $orderRepository;
         $this->orderFactory = $orderFactory;
@@ -93,6 +107,7 @@ class OrderPaymentService
         $this->paymentMethods = $paymentMethods;
         $this->settlementPolicy = $settlementPolicy;
         $this->logger = $logger;
+        $this->resource = $resource;
     }
 
     /**
@@ -409,10 +424,58 @@ class OrderPaymentService
     {
         $additionalData = $this->readAdditionalData($order);
         $additionalData[self::ADDITIONAL_DATA_KEY] = $intent->toArray();
+        $json = json_encode($additionalData, JSON_THROW_ON_ERROR);
 
-        $order->getPayment()->setAdditionalData(json_encode($additionalData, JSON_THROW_ON_ERROR));
+        $payment = $order->getPayment();
+        $payment->setAdditionalData($json);
+        $paymentId = (int) $payment->getEntityId();
 
-        $this->orderRepository->save($order);
+        if ($paymentId <= 0) {
+            // Not stored yet: the order is being placed, and saving it stores the payment.
+            $this->orderRepository->save($order);
+
+            return;
+        }
+
+        // This column alone: saving the order would also write whatever else it was loaded or
+        // changed with, such as a copy of its refunds that a booking has replaced since.
+        $this->resource->getConnection()->update(
+            $this->resource->getTableName('sales_order_payment'),
+            ['additional_data' => $json],
+            ['entity_id = ?' => $paymentId]
+        );
+    }
+
+    /**
+     * Write the copy of the order's executed refunds to its payment, that column alone
+     *
+     * The copy is rebuilt whole from the refund table for every booking (LD-0094), so the newest
+     * write is complete. Nothing keeps an older copy from being written back: Magento loads an
+     * order's payment through the payments collection, which records no stored data, so saving a
+     * payment that changed writes every column, this one as it was when the payment was loaded.
+     * Inside the module that is safe: every save that changes a payment runs under the order's
+     * settlement lock (OrderSettlementService::LOCK_PREFIX), on an order loaded after the lock was
+     * taken. Outside it, a save of a changed payment loaded before a booking writes the older copy
+     * back, until the next booking writes it whole again.
+     *
+     * @param OrderPaymentInterface $payment
+     * @param array $copy by refund id: hash, amount, currency, issuer, purpose, executed_at
+     * @return void
+     * @throws InvalidArgumentException when the payment is not stored
+     */
+    public function writeRefundCopy(OrderPaymentInterface $payment, array $copy): void
+    {
+        $paymentId = (int) $payment->getEntityId();
+
+        if ($paymentId <= 0) {
+            throw new InvalidArgumentException('The order\'s payment is not stored; no refund copy can be written.');
+        }
+
+        $this->resource->getConnection()->update(
+            $this->resource->getTableName('sales_order_payment'),
+            [self::REFUND_COPY_COLUMN => json_encode($copy, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)],
+            ['entity_id = ?' => $paymentId]
+        );
     }
 
     /**
