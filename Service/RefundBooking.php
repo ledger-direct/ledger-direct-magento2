@@ -43,8 +43,9 @@ use Throwable;
  *   nothing back to stock. Magento sets the state; the order stays processing while it can still
  *   ship.
  * - **Magento decides whether it can credit**, and what it would refuse is checked first: a
- *   canceled, closed or never invoiced order, nothing left, or less left than a partial refund's
- *   value, books the refund with the state left as it is, noted once on the refund.
+ *   canceled, closed or never invoiced order, nothing left, less left than a partial refund's
+ *   value, or an order in another base currency without a rate to its own, books the refund with
+ *   the state left as it is, noted once on the refund.
  * - **What cannot be booked for good is ended, not repeated:** an order that is gone, a payment
  *   record that cannot be read or is on another chain, a refund the order's payments do not show.
  *   The note and the log say so. Anything else that fails gives the claim back, and the next run
@@ -87,6 +88,9 @@ class RefundBooking
 
     /** Less is left to credit than a partial refund is worth: the rest, then the refund's value. */
     public const NOTE_SHORT = 'state unchanged, %s left to credit, %s refunded';
+
+    /** The order is in another base currency and carries no rate to its own, which never comes later. */
+    public const NOTE_NO_RATE = 'state unchanged, no rate from the base currency to the order currency';
 
     /**
      * Decimals Magento books amounts in, for every currency (PriceCurrencyInterface::round())
@@ -427,6 +431,12 @@ class RefundBooking
             return $left->toScale(self::SCALE, $this->down())->isPositive()
                 ? self::NOTE_NO_CREDIT_MEMO . $order->getState()
                 : self::NOTE_NOTHING_LEFT;
+        }
+
+        if ((string) $order->getBaseCurrencyCode() !== (string) $order->getOrderCurrencyCode()
+            && !$this->decimal($order->getBaseToOrderRate())->isPositive()
+        ) {
+            return self::NOTE_NO_RATE;
         }
 
         return null;

@@ -335,6 +335,11 @@ class RefundBookingTest extends TestCase
                 'state unchanged, 20.00 EUR left to credit, 25.00 EUR refunded',
             ],
             'on hold' => [['state' => 'holded'], RefundBooking::NOTE_NO_CREDIT_MEMO . 'holded'],
+            'another base currency, no rate' => [['base_currency' => 'USD', 'rate' => null], RefundBooking::NOTE_NO_RATE],
+            'another base currency, rate 0' => [
+                ['base_currency' => 'USD', 'rate' => '0.0000'],
+                RefundBooking::NOTE_NO_RATE,
+            ],
         ];
     }
 

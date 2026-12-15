@@ -258,6 +258,7 @@ class RefundFacadeTest extends TestCase
 
         try {
             $this->facade()->create($this->orderRefundRequest());
+            $this->fail('With the node down the refund is refused, after the core was asked to create it.');
         } catch (RefundRefusedException $refused) {
             $this->assertTrue($refused->has('ledger_unavailable'), 'the core was asked');
         }
