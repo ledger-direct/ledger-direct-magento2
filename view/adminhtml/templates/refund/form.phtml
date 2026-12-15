@@ -1,0 +1,98 @@
+<?php
+/**
+ * "Pay back a payment": the order, the payment and the form (refund/new).
+ *
+ * Nothing is chosen in advance; what shows as chosen is what was typed, on the way back from the
+ * review or from a refused "Create". The refund goes to the account the payment came from. Every
+ * value is escaped; the page has no script of its own.
+ *
+ * @var \Hardcastle\LedgerDirect\Block\Adminhtml\Refund\Page $block
+ * @var \Magento\Framework\Escaper $escaper
+ */
+$view = $block->view();
+$payment = $view['payment'];
+$values = $view['values'];
+$asset = (string) $payment['amount']['asset'];
+$checked = static fn (string $field, string $word): string => $values[$field] === $word ? ' checked' : '';
+?>
+<section class="admin__page-section ledger-direct-refund-page" data-ld-refund-form>
+    <div class="admin__page-section-title">
+        <span class="title"><?= $escaper->escapeHtml(__('Order # %1', $view['increment'])) ?></span>
+    </div>
+    <table class="admin__table-secondary">
+        <tbody>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Sender')) ?></th>
+            <td><code><?= $escaper->escapeHtml($payment['sender']) ?></code></td>
+        </tr>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Amount')) ?></th>
+            <td><?= $escaper->escapeHtml($payment['amount']['value'] . ' ' . $asset) ?></td>
+        </tr>
+        </tbody>
+    </table>
+    <p><?= $escaper->escapeHtml(__('The shop sends nothing. You get a payment request to sign in the wallet of your receiving account.')) ?></p>
+    <form method="post" action="<?= $escaper->escapeUrl($block->refundUrl('preview')) ?>" data-ld-refund-check>
+        <input type="hidden" name="form_key" value="<?= $escaper->escapeHtmlAttr($block->formKey()) ?>">
+        <input type="hidden" name="order_id" value="<?= $escaper->escapeHtmlAttr($view['orderId']) ?>">
+        <input type="hidden" name="source" value="<?= $escaper->escapeHtmlAttr($payment['hash']) ?>">
+        <fieldset class="admin__fieldset">
+            <legend class="admin__legend"><?= $escaper->escapeHtml(__('What is paid back')) ?></legend>
+            <?php foreach ($payment['refunds']['limits'] as $purpose => $most): ?>
+            <label>
+                <input type="radio" name="purpose" value="<?= $escaper->escapeHtmlAttr($purpose) ?>"<?= /* @noEscape */ $checked('purpose', (string) $purpose) ?>>
+                <?= $escaper->escapeHtml(__('%1: up to %2', $block->purpose((string) $purpose), $most . ' ' . $asset)) ?>
+            </label>
+            <?php endforeach; ?>
+        </fieldset>
+        <fieldset class="admin__fieldset">
+            <legend class="admin__legend"><?= $escaper->escapeHtml(__('How much')) ?></legend>
+            <label>
+                <input type="radio" name="amount_mode" value="everything"<?= /* @noEscape */ $checked('amount_mode', 'everything') ?>>
+                <?= $escaper->escapeHtml(__('Everything that can still go back')) ?>
+            </label>
+            <label>
+                <input type="radio" name="amount_mode" value="asset"<?= /* @noEscape */ $checked('amount_mode', 'asset') ?>>
+                <?= $escaper->escapeHtml(__('In %1', $asset)) ?>
+                <input type="text" name="amount" class="admin__control-text" inputmode="decimal" autocomplete="off"
+                       value="<?= $escaper->escapeHtmlAttr($values['amount']) ?>"
+                       aria-label="<?= $escaper->escapeHtmlAttr(__('Amount in %1', $asset)) ?>">
+            </label>
+            <?php if ($payment['quotedAsset'] && $view['quoteCurrency'] !== ''): ?>
+            <label>
+                <input type="radio" name="amount_mode" value="fiat"<?= /* @noEscape */ $checked('amount_mode', 'fiat') ?>>
+                <?= $escaper->escapeHtml(__('In %1, converted at the rate of the order', $view['quoteCurrency'])) ?>
+                <input type="text" name="fiat_amount" class="admin__control-text" inputmode="decimal" autocomplete="off"
+                       value="<?= $escaper->escapeHtmlAttr($values['fiat_amount']) ?>"
+                       aria-label="<?= $escaper->escapeHtmlAttr(__('Amount in %1', $view['quoteCurrency'])) ?>">
+            </label>
+            <?php endif; ?>
+        </fieldset>
+        <fieldset class="admin__fieldset">
+            <legend class="admin__legend"><?= $escaper->escapeHtml(__('Pay back to')) ?></legend>
+            <p><?= $escaper->escapeHtml(__('The account the payment came from')) ?> <code><?= $escaper->escapeHtml($payment['sender']) ?></code></p>
+        </fieldset>
+        <fieldset class="admin__fieldset">
+            <legend class="admin__legend"><?= $escaper->escapeHtml(__('Did the customer pay from a wallet of their own?')) ?></legend>
+            <p><?= $escaper->escapeHtml(__('This refund has no destination tag. At an exchange the money would arrive and belong to nobody. Your answer is recorded with your name.')) ?></p>
+            <label>
+                <input type="radio" name="own_wallet" value="confirmed"<?= /* @noEscape */ $checked('own_wallet', 'confirmed') ?>>
+                <?= $escaper->escapeHtml(__('Yes, the customer confirmed that it is their own wallet')) ?>
+            </label>
+            <label>
+                <input type="radio" name="own_wallet" value="unknown"<?= /* @noEscape */ $checked('own_wallet', 'unknown') ?>>
+                <?= $escaper->escapeHtml(__('I don\'t know')) ?>
+            </label>
+        </fieldset>
+        <fieldset class="admin__fieldset">
+            <label>
+                <?= $escaper->escapeHtml(__('Reason (optional, internal)')) ?>
+                <textarea name="reason" class="admin__control-textarea" rows="2" maxlength="500"><?= $escaper->escapeHtml($values['reason']) ?></textarea>
+            </label>
+        </fieldset>
+        <div class="admin__page-section-content">
+            <a class="action-secondary" href="<?= $escaper->escapeUrl($block->orderUrl()) ?>"><?= $escaper->escapeHtml(__('Back to the order')) ?></a>
+            <button type="submit" class="action-primary"><span><?= $escaper->escapeHtml(__('Check')) ?></span></button>
+        </div>
+    </form>
+</section>

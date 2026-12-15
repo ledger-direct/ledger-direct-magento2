@@ -1,0 +1,10 @@
+/* "Pay back a payment": destination and tag large enough to compare with what the customer wrote */
+.ledger-direct-refund-page .ledger-direct-large {
+    font-size: 2rem;
+    overflow-wrap: anywhere;
+}
+
+.ledger-direct-refund-page fieldset label {
+    display: block;
+    margin: .5rem 0;
+}

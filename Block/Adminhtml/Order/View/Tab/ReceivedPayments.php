@@ -230,6 +230,20 @@ class ReceivedPayments extends Template implements TabInterface
     }
 
     /**
+     * Where a payment's "Refund" leads: the page "Pay back a payment"
+     *
+     * @param string $hash the payment's
+     * @return string
+     */
+    public function newRefundUrl(string $hash): string
+    {
+        return $this->backendUrl->getUrl('ledgerdirect/refund/new', [
+            'order_id' => (int) $this->order()?->getEntityId(),
+            'source' => $hash,
+        ]);
+    }
+
+    /**
      * The form key "Refresh" sends
      *
      * @return string

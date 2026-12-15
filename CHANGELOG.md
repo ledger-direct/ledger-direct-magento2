@@ -10,6 +10,8 @@
 - Order view: a tab "LedgerDirect" lists the received payments and their refunds for users who may view orders;
   "Refresh" reads the receiving account from the ledger and looks for the payments of open refunds. A refund offers
   "Look for the payment", and to users who may edit orders "Withdraw refund" and naming the transaction that paid it
+- Order view: "Refund" on a received payment, for users who may edit orders, opens a form and a review that create a
+  refund to the account the payment came from
 - Try shop (`dev/try`): its wallet tool installs again while every Guzzle release outside the week-long cooldown
   has a security advisory; advisories no longer stop the image build, `composer audit` lists them
 - Adds the column `sales_order_payment.ledger_direct_refunds`. The payment status endpoint can answer the state

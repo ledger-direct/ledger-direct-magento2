@@ -187,7 +187,8 @@ class ReceivedPaymentsTest extends TestCase
     /**
      * Each tile offers what its refund allows, to whoever may do it: "Look for the payment" while it
      * awaits its payment, and for whoever may edit orders "Withdraw" then too and "Name the
-     * transaction" until it is paid. Each form posts the refund's id with the form key.
+     * transaction" until it is paid. Each form posts the refund's id with the form key. "Refund"
+     * opens the page for a new one, for whoever may edit orders.
      */
     public function testTheTileOffersWhatTheRefundAllowsToWhoeverMayDoIt(): void
     {
@@ -211,8 +212,17 @@ class ReceivedPaymentsTest extends TestCase
             $this->render($this->block())
         );
 
+        $this->assertSame(1, substr_count($this->render($this->block()), 'data-ld-refund-new>'));
+
         $this->rights = [ReceivedPayments::RESOURCE];
         $this->assertSame([['look'], [], []], $forms());
+        $this->assertStringNotContainsString('data-ld-refund-new', $this->render($this->block()));
+
+        // Nothing left to pay back: no "Refund", also for whoever may edit orders.
+        $this->rights = [ReceivedPayments::RESOURCE, ReceivedPayments::EDIT_RESOURCE];
+        $this->refunds->insert(self::aRefund(4, tag: 10));
+        $this->assertStringContainsString('Nothing can be paid back from this payment now.', $this->render($this->block()));
+        $this->assertStringNotContainsString('data-ld-refund-new', $this->render($this->block()));
     }
 
     /**
