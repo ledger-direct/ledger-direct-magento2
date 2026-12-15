@@ -157,7 +157,9 @@ abstract class RefundPageAction extends RefundAction
     }
 
     /**
-     * The core's request from the form's typed values; a destination is not among them
+     * The core's request from the form's typed values
+     *
+     * An address and its tags only where the customer named them, as typed.
      *
      * @param array $found payment()
      * @param string $creator

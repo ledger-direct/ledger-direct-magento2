@@ -3,8 +3,10 @@
  * "Pay back a payment": the order, the payment and the form (refund/new).
  *
  * Nothing is chosen in advance; what shows as chosen is what was typed, on the way back from the
- * review or from a refused "Create". The refund goes to the account the payment came from. Every
- * value is escaped; the page has no script of its own.
+ * review or from a refused "Create". The refund goes to the account the payment came from or to an
+ * address the customer named; nothing of the payment fills in the address or its tag. Each
+ * destination has its own question about a wallet without a tag. Every value is escaped; the page
+ * has no script of its own.
  *
  * @var \Hardcastle\LedgerDirect\Block\Adminhtml\Refund\Page $block
  * @var \Magento\Framework\Escaper $escaper
@@ -68,21 +70,51 @@ $checked = static fn (string $field, string $word): string => $values[$field] ==
             </label>
             <?php endif; ?>
         </fieldset>
-        <fieldset class="admin__fieldset">
+        <fieldset class="admin__fieldset" data-ld-refund-destination>
             <legend class="admin__legend"><?= $escaper->escapeHtml(__('Pay back to')) ?></legend>
-            <p><?= $escaper->escapeHtml(__('The account the payment came from')) ?> <code><?= $escaper->escapeHtml($payment['sender']) ?></code></p>
-        </fieldset>
-        <fieldset class="admin__fieldset">
-            <legend class="admin__legend"><?= $escaper->escapeHtml(__('Did the customer pay from a wallet of their own?')) ?></legend>
-            <p><?= $escaper->escapeHtml(__('This refund has no destination tag. At an exchange the money would arrive and belong to nobody. Your answer is recorded with your name.')) ?></p>
             <label>
-                <input type="radio" name="own_wallet" value="confirmed"<?= /* @noEscape */ $checked('own_wallet', 'confirmed') ?>>
-                <?= $escaper->escapeHtml(__('Yes, the customer confirmed that it is their own wallet')) ?>
+                <input type="radio" name="destination_mode" value="sender"<?= /* @noEscape */ $checked('destination_mode', 'sender') ?>>
+                <?= $escaper->escapeHtml(__('The account the payment came from')) ?> <code><?= $escaper->escapeHtml($payment['sender']) ?></code>
             </label>
+            <fieldset class="admin__fieldset" data-ld-question="own_wallet">
+                <legend class="admin__legend"><?= $escaper->escapeHtml(__('Did the customer pay from a wallet of their own?')) ?></legend>
+                <p><?= $escaper->escapeHtml(__('This refund has no destination tag. At an exchange the money would arrive and belong to nobody. Your answer is recorded with your name.')) ?></p>
+                <label>
+                    <input type="radio" name="own_wallet" value="confirmed"<?= /* @noEscape */ $checked('own_wallet', 'confirmed') ?>>
+                    <?= $escaper->escapeHtml(__('Yes, the customer confirmed that it is their own wallet')) ?>
+                </label>
+                <label>
+                    <input type="radio" name="own_wallet" value="unknown"<?= /* @noEscape */ $checked('own_wallet', 'unknown') ?>>
+                    <?= $escaper->escapeHtml(__('I don\'t know')) ?>
+                </label>
+            </fieldset>
             <label>
-                <input type="radio" name="own_wallet" value="unknown"<?= /* @noEscape */ $checked('own_wallet', 'unknown') ?>>
-                <?= $escaper->escapeHtml(__('I don\'t know')) ?>
+                <input type="radio" name="destination_mode" value="named"<?= /* @noEscape */ $checked('destination_mode', 'named') ?>>
+                <?= $escaper->escapeHtml(__('An address the customer named')) ?>
             </label>
+            <div data-ld-refund-named>
+                <p><?= $escaper->escapeHtml(__('Address and destination tag exactly as the customer named them. The tag twice: a wrong digit in it can credit somebody else. Leave both tag fields empty only if the customer said that the address needs no tag.')) ?></p>
+                <?php foreach (['destination' => __('Destination address'), 'destination_tag' => __('Destination tag'), 'destination_tag_repeat' => __('Destination tag again')] as $field => $label): ?>
+                <label>
+                    <?= $escaper->escapeHtml($label) ?>
+                    <input type="text" name="<?= /* @noEscape */ $field ?>" class="admin__control-text" autocomplete="off" spellcheck="false"<?= /* @noEscape */ $field === 'destination' ? '' : ' inputmode="numeric"' ?>
+                           value="<?= $escaper->escapeHtmlAttr($values[$field]) ?>">
+                </label>
+                <?php endforeach; ?>
+                <fieldset class="admin__fieldset" data-ld-question="own_wallet_named">
+                    <legend class="admin__legend"><?= $escaper->escapeHtml(__('Did the customer name this address as a wallet of their own that needs no destination tag?')) ?></legend>
+                    <p><?= $escaper->escapeHtml(__('Answer this only if both tag fields are empty.')) ?></p>
+                    <p><?= $escaper->escapeHtml(__('This refund has no destination tag. If the address belongs to an exchange, the money would arrive there and belong to nobody. Your answer is recorded with your name.')) ?></p>
+                    <label>
+                        <input type="radio" name="own_wallet_named" value="confirmed"<?= /* @noEscape */ $checked('own_wallet_named', 'confirmed') ?>>
+                        <?= $escaper->escapeHtml(__('Yes, the customer said explicitly: their own wallet, no tag needed')) ?>
+                    </label>
+                    <label>
+                        <input type="radio" name="own_wallet_named" value="unknown"<?= /* @noEscape */ $checked('own_wallet_named', 'unknown') ?>>
+                        <?= $escaper->escapeHtml(__('I don\'t know')) ?>
+                    </label>
+                </fieldset>
+            </div>
         </fieldset>
         <fieldset class="admin__fieldset">
             <label>
