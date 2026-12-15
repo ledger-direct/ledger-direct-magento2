@@ -7,7 +7,6 @@ use Hardcastle\LedgerDirect\Core\Refund\Refund;
 use Hardcastle\LedgerDirect\Core\Refund\RefundNotice;
 use Hardcastle\LedgerDirect\Core\Refund\RefundRefusedException;
 use Hardcastle\LedgerDirect\Core\Refund\RefundRequest;
-use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\RefundFacade;
 use Hardcastle\LedgerDirect\Service\RefundInput;
 use Hardcastle\LedgerDirect\Service\RefundInputException;
@@ -50,20 +49,19 @@ class RefundManagement implements RefundManagementInterface
     /**
      * @param UserContextInterface $userContext
      * @param UserFactory $userFactory
-     * @param OrderPaymentService $orderPayments
+     * @param RefundInput $input
      * @param RefundFacade $refunds
      */
     public function __construct(
         UserContextInterface $userContext,
         UserFactory $userFactory,
-        OrderPaymentService $orderPayments,
+        RefundInput $input,
         RefundFacade $refunds
     ) {
         $this->userContext = $userContext;
         $this->userFactory = $userFactory;
+        $this->input = $input;
         $this->refunds = $refunds;
-        // Built from the same two services, so the routes take what they took before.
-        $this->input = new RefundInput($orderPayments, $refunds);
     }
 
     /**

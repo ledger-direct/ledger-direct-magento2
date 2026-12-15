@@ -113,10 +113,10 @@ abstract class RefundAction extends Action
     /**
      * Back to the LedgerDirect tab of the order; to the order grid without one
      *
-     * @param string|null $orderId the order's entity id, as a refund is filed under it
+     * @param mixed $orderId the order's entity id, as a refund is filed under it
      * @return Redirect
      */
-    protected function backToOrder(?string $orderId): Redirect
+    protected function backToOrder(mixed $orderId): Redirect
     {
         /** @var Redirect $redirect */
         $redirect = $this->resultFactory->create(ResultFactory::TYPE_REDIRECT);

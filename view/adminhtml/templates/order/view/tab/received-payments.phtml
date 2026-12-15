@@ -4,8 +4,9 @@
  *
  * Every value from the record is escaped. Each action is a server-rendered form that posts with the
  * form key and leads back here: "Look for the payment" for whoever may view orders, "Withdraw" and
- * "Name the transaction" only for whoever may edit them. The only script is the one that opens this tab when the
- * request asks for it (`active_tab`, as after "Refresh"). The data-ld-* attributes name what a script
+ * "Name the transaction" only for whoever may edit them, as "Refund", which opens the page "Pay back
+ * a payment". The only script is the one that opens this tab when the request asks for it
+ * (`active_tab`, as after "Refresh"). The data-ld-* attributes name what a script
  * may later enrich (the payment request in data-ld-payment-uri with its code in data-ld-qr, as on the
  * payment page); the page needs none of them.
  *
@@ -115,6 +116,9 @@ $explorerLink = static function (string $hash, ?string $url) use ($escaper): str
                             <?php foreach ($refunds['limits'] as $limit): ?>
                                 <br><span data-ld-limit><?= $escaper->escapeHtml(__('%1: up to %2', $limit['purpose'], $limit['most'] . ' ' . $payment['asset'])) ?></span>
                             <?php endforeach; ?>
+                            <?php if ($canEdit): ?>
+                                <br><a class="action-secondary" href="<?= $escaper->escapeUrl($block->newRefundUrl($payment['hash'])) ?>" data-ld-refund-new><?= $escaper->escapeHtml(__('Refund')) ?></a>
+                            <?php endif; ?>
                         <?php endif; ?>
                     </td>
                 </tr>

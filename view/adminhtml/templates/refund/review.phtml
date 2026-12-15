@@ -1,0 +1,117 @@
+<?php
+/**
+ * "Pay back a payment": the review (refund/preview).
+ *
+ * What the core would create, as it computed it, with destination and tag large; every notice,
+ * blocking ones as errors with what to do instead. Both forms carry exactly the checked values:
+ * "Create payment request" only where the core would create it, "Change" back to the form. Every
+ * value is escaped; the page has no script of its own.
+ *
+ * @var \Hardcastle\LedgerDirect\Block\Adminhtml\Refund\Page $block
+ * @var \Magento\Framework\Escaper $escaper
+ */
+$view = $block->view();
+$payment = $view['payment'];
+$values = $view['values'];
+$asset = (string) $payment['amount']['asset'];
+/** @var \Hardcastle\LedgerDirect\Core\Refund\RefundPreview|null $preview */
+$preview = $view['preview'];
+$hidden = '<input type="hidden" name="form_key" value="' . $escaper->escapeHtmlAttr($block->formKey()) . '">';
+foreach ($block->reviewed() as $name => $value) {
+    $hidden .= '<input type="hidden" name="' . $escaper->escapeHtmlAttr($name) . '" value="'
+        . $escaper->escapeHtmlAttr($value) . '">';
+}
+$wayOut = $preview === null ? null : $block->wayOut($preview);
+?>
+<section class="admin__page-section ledger-direct-refund-page" data-ld-refund-review>
+    <div class="admin__page-section-title">
+        <span class="title"><?= $escaper->escapeHtml(__('Order # %1', $view['increment'])) ?></span>
+    </div>
+    <p>
+        <?= $escaper->escapeHtml(__('%1 %2 received from', $payment['amount']['value'], $asset)) ?>
+        <code><?= $escaper->escapeHtml($payment['sender']) ?></code>
+    </p>
+    <?php foreach ($view['problems'] as $problem): ?>
+    <div class="message message-error" data-ld-problem><?= $escaper->escapeHtml($problem) ?></div>
+    <?php endforeach; ?>
+    <?php if ($preview !== null): ?>
+    <h3><?= $escaper->escapeHtml(__('What would be created')) ?></h3>
+    <table class="admin__table-secondary">
+        <tbody>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('What is paid back')) ?></th>
+            <td><?= $escaper->escapeHtml($block->purpose($values['purpose'])) ?></td>
+        </tr>
+        <?php if ($preview->amount !== null): ?>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Amount')) ?></th>
+            <td><strong data-ld-review-amount><?= $escaper->escapeHtml($preview->amount->value . ' ' . $asset) ?></strong></td>
+        </tr>
+        <?php endif; ?>
+        <?php if ($preview->destination !== null): ?>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Destination')) ?></th>
+            <td><code class="ledger-direct-large" data-ld-review-destination><?= $escaper->escapeHtml($preview->destination) ?></code></td>
+        </tr>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Destination tag')) ?></th>
+            <td class="ledger-direct-large" data-ld-review-tag>
+                <?php if ($preview->destinationTag !== null): ?>
+                <code><?= $escaper->escapeHtml((string) $preview->destinationTag) ?></code>
+                <?php else: ?>
+                <?= $escaper->escapeHtml(__('none')) ?>
+                <?php endif; ?>
+            </td>
+        </tr>
+        <?php endif; ?>
+        <?php if ($preview->sourceTag !== null): ?>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Source tag of the payment')) ?></th>
+            <td>
+                <code><?= $escaper->escapeHtml((string) $preview->sourceTag) ?></code>
+                <?= $escaper->escapeHtml(__('(a hint only; it is not used as destination tag)')) ?>
+            </td>
+        </tr>
+        <?php endif; ?>
+        <?php if ($preview->payingAccount !== null): ?>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Pay from')) ?></th>
+            <td><code><?= $escaper->escapeHtml($preview->payingAccount) ?></code></td>
+        </tr>
+        <?php endif; ?>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Created by')) ?></th>
+            <td data-ld-review-creator><?= $escaper->escapeHtml($view['creator']) ?></td>
+        </tr>
+        <tr>
+            <th><?= $escaper->escapeHtml(__('Did the customer pay from a wallet of their own?')) ?></th>
+            <td><?= $escaper->escapeHtml($values['own_wallet'] === 'confirmed'
+                ? __('Yes, the customer confirmed that it is their own wallet')
+                : __('I don\'t know')) ?></td>
+        </tr>
+        </tbody>
+    </table>
+        <?php if ($values['reason'] !== ''): ?>
+    <p data-ld-review-reason><?= $escaper->escapeHtml(__('Reason: %1', $values['reason'])) ?></p>
+        <?php endif; ?>
+        <?php foreach ($preview->notices as $notice): ?>
+    <div class="message <?= /* @noEscape */ $notice->blocks ? 'message-error' : 'message-warning' ?>"
+         data-ld-notice="<?= $escaper->escapeHtmlAttr($notice->code) ?>"><?= $escaper->escapeHtml($block->notice($notice)) ?></div>
+        <?php endforeach; ?>
+        <?php if ($wayOut !== null): ?>
+    <div class="message message-notice" data-ld-way-out><?= $escaper->escapeHtml($wayOut) ?></div>
+        <?php endif; ?>
+    <?php endif; ?>
+    <div class="admin__page-section-content">
+        <form method="post" action="<?= $escaper->escapeUrl($block->refundUrl('new')) ?>" data-ld-refund-change>
+            <?= /* @noEscape */ $hidden ?>
+            <button type="submit" class="action-secondary"><span><?= $escaper->escapeHtml(__('Change')) ?></span></button>
+        </form>
+        <?php if ($preview !== null && $preview->isAllowed() && $view['problems'] === []): ?>
+        <form method="post" action="<?= $escaper->escapeUrl($block->refundUrl('create')) ?>" data-ld-refund-create>
+            <?= /* @noEscape */ $hidden ?>
+            <button type="submit" class="action-primary"><span><?= $escaper->escapeHtml(__('Create payment request')) ?></span></button>
+        </form>
+        <?php endif; ?>
+    </div>
+</section>
