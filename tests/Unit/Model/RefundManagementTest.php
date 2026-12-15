@@ -17,6 +17,7 @@ use Hardcastle\LedgerDirect\Model\RefundManagement;
 use Hardcastle\LedgerDirect\Plugin\Webapi\KeepRefundAnswers;
 use Hardcastle\LedgerDirect\Service\OrderPaymentService;
 use Hardcastle\LedgerDirect\Service\RefundFacade;
+use Hardcastle\LedgerDirect\Service\RefundInput;
 use Hardcastle\LedgerDirect\Tests\Mock\Refunds;
 use InvalidArgumentException;
 use Magento\Authorization\Model\UserContextInterface;
@@ -442,7 +443,7 @@ class RefundManagementTest extends TestCase
         $facade->method('attach')->willReturnCallback($record('attach', fn (Refund $refund) => $refund));
         $facade->method('paymentUri')->willReturn('ripple:uri');
 
-        return new RefundManagement($userContext, $users, $orderPayments, $facade);
+        return new RefundManagement($userContext, $users, new RefundInput($orderPayments, $facade), $facade);
     }
 
     /**
