@@ -20,7 +20,7 @@ use Throwable;
 
 /**
  * The tab "LedgerDirect" in the admin's order view (view/adminhtml/layout/sales_order_view.xml):
- * the payments the order received, each with its refunds, read only
+ * the payments the order received, each with its refunds
  *
  * Shown for an order paid with one of the module's methods to users who may view orders, whatever
  * the order's state: a cancelled or closed order can have received money too.
@@ -41,6 +41,11 @@ class ReceivedPayments extends Template implements TabInterface
      * Who sees the tab, and who may refresh it: whoever may view orders
      */
     public const RESOURCE = 'Magento_Sales::actions_view';
+
+    /**
+     * Who may withdraw a refund and name the transaction that paid it: whoever may edit orders
+     */
+    public const EDIT_RESOURCE = 'Magento_Sales::actions_edit';
 
     /**
      * @var string
@@ -201,6 +206,27 @@ class ReceivedPayments extends Template implements TabInterface
         return $this->backendUrl->getUrl('ledgerdirect/payments/refresh', [
             'order_id' => (int) $this->order()?->getEntityId(),
         ]);
+    }
+
+    /**
+     * Whether the user may edit orders: withdraw a refund, name the transaction that paid it
+     *
+     * @return bool
+     */
+    public function canEdit(): bool
+    {
+        return $this->authorization->isAllowed(self::EDIT_RESOURCE);
+    }
+
+    /**
+     * Where a refund tile's form posts to: look, cancel or attach
+     *
+     * @param string $action
+     * @return string
+     */
+    public function refundUrl(string $action): string
+    {
+        return $this->backendUrl->getUrl('ledgerdirect/refund/' . $action, []);
     }
 
     /**
