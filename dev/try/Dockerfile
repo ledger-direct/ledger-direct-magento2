@@ -19,7 +19,7 @@
 FROM composer:2.11.1@sha256:8de2184c6de224f4689e8f80ed5f5edaf0030b6b8b7839a22a2bcb6722ac87d0 AS composer
 FROM mlocati/php-extension-installer:2.13.3@sha256:edda5f9d936fba9b495bdc96ecd19cc8fda7c2574f85db4574795644ae57b456 AS extension-installer
 
-FROM php:8.3.36-cli-bookworm@sha256:232331112d3a7c5b98edeeddc3b85f610172f99352c0635fe6b3e166e47062cb AS base
+FROM php:8.3.38-cli-bookworm@sha256:ce9d5d5e168cd2cc8348ae9d784e075bfe2a106f1755f0bb91064a22dd98db0a AS base
 COPY --from=extension-installer /usr/bin/install-php-extensions /usr/local/bin/
 COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 # The PHP extensions Magento requires beyond what the official image builds in, plus gmp for the
