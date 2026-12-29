@@ -130,14 +130,14 @@ jobs:
           # The harness reads the testnet treasury variables; in CI they hold the dedicated CI wallet.
           LEDGERDIRECT_TESTNET_XRPL_TREASURY_SEED: ${{ secrets.LEDGERDIRECT_CI_XRPL_TREASURY_SEED }}
           LEDGERDIRECT_TESTNET_XRPL_TREASURY_ADDRESS: ${{ secrets.LEDGERDIRECT_CI_XRPL_TREASURY_ADDRESS }}
-          # Spending limits, in the asset's units. A full run against a try shop spends about 5 XRP and
-          # 2 RLUSD and USDC each; a run that wants more (a pricier article, a falling XRP price, a
+          # Spending limits, in the asset's units. The payment cases of a full run spend about 9 XRP,
+          # 2.5 RLUSD and 1 USDC; a run that wants more (a pricier article, a falling XRP price, a
           # loop) fails loudly instead of emptying the CI wallet. No other asset gets anything.
           LD_E2E_MAX_PAYMENT: '5'
           LD_E2E_RUN_BUDGET: XRP=15,RLUSD=5,USDC=5
-          # A run with refund cases ("all", "refund") is under this budget instead, PS cases included.
-          # Measuring value; replaced by what the run spends plus a margin.
-          LD_E2E_REFUND_RUN_BUDGET: XRP=100,RLUSD=20,USDC=20
+          # A run with refund cases ("all", "refund") is under this budget instead, payment cases
+          # included; it spends about 52 XRP, 4.6 RLUSD and 1 USDC, the merchant's refunds counted.
+          LD_E2E_REFUND_RUN_BUDGET: XRP=100,RLUSD=10,USDC=5
           CASES: ${{ github.event_name == 'schedule' && 'all' || inputs.cases || 'testnet' }}
         run: node dist/cli.js run --target "$TARGET" --try --cases "$CASES" --report out/report.json
 
@@ -165,7 +165,7 @@ jobs:
           LD_E2E_MAGENTO_ADMIN_PASSWORD: demo-ledgerdirect-1
           LD_E2E_MAX_PAYMENT: '250'
           LD_E2E_RUN_BUDGET: XAH=1500
-          # Measuring value for a run with refund cases; replaced by what the run spends plus a margin.
+          # A run with refund cases spends about 1900 XAH, the merchant's refunds counted.
           LD_E2E_REFUND_RUN_BUDGET: XAH=4000
           CASES: ${{ inputs.cases || 'testnet' }}
         run: >
